@@ -5,7 +5,7 @@ import runpy
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
-from zipfile import BadZipFile
+from zipfile import BadZipFile, is_zipfile
 
 SKILLS = Path(__file__).resolve().parents[2]
 GALLERY = {'main', 'gallery'}
@@ -27,7 +27,19 @@ def _input_links(inputs, extractor):
         return []
     urls = []
     for file in inputs:
-        if file.suffix.lower() == '.xlsx':
+        if file.suffix.lower() == '.xls' and not is_zipfile(file):
+            try:
+                import xlrd
+            except ImportError as exc:
+                raise ValueError('请用文档运行环境核对旧版 XLS 的竞品链接') from exc
+            with xlrd.open_workbook(str(file), formatting_info=True, on_demand=True) as book:
+                for sheet in book.sheets():
+                    for row in sheet.get_rows():
+                        for cell in row:
+                            if cell.ctype == xlrd.XL_CELL_TEXT:
+                                urls.extend(extractor['URL'].findall(cell.value))
+                    urls.extend(h.url_or_path for h in sheet.hyperlink_list if h.url_or_path)
+        elif file.suffix.lower() in {'.xlsx', '.xlsm', '.xls'}:
             urls.extend(v['url'] for v in extractor['extract'](file, None)['links'])
         elif file.suffix.lower() in {'.txt', '.md', '.csv', '.tsv'}:
             urls.extend(extractor['URL'].findall(file.read_text(encoding='utf-8', errors='replace')))
@@ -77,6 +89,8 @@ def gallery_errors(package_path, package, research=None, inputs=None, uploaded_s
         extractor = runpy.run_path(str(SKILLS/'chenyu-yunying/scripts/extract_development_brief.py'))
         submitted = []
         for url in _input_links(inputs, extractor):
+            # Product links pasted into prose are often followed by Chinese punctuation.
+            url = url.rstrip('.,;)）】。；，')
             try:
                 key = crawler['product_url'](url)[:2]
             except ValueError:

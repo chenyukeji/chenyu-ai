@@ -180,8 +180,34 @@ def extract_image_candidates(html, nodes, ids, expected_asin):
             values = [(node.attrs['data-old-hires'], 'data-old-hires')]
         for url, source in values:
             add(url, 'main' if index == 0 else 'gallery', source)
-    for match in re.finditer(r'["\']hiRes["\']\s*:\s*["\'](https?:\\?/\\?/[^"\']+)["\']', html):
-        add(match.group(1), 'gallery', 'image-block-hiRes')
+    # The selected variant's initial array may use 'large' when hiRes is null.
+    # Other colour arrays on the same page do not belong to this gallery.
+    initial = re.search(r"""["']colorImages["']\s*:\s*\{\s*["']initial["']\s*:\s*(?:[\w.$]+\.parseJSON\(\s*['"])?(?=\[)""", html)
+    selected = []
+    if initial:
+        try:
+            selected, _ = json.JSONDecoder().raw_decode(html, initial.end())
+        except ValueError:
+            pass
+    if selected:
+        for item in selected:
+            if isinstance(item, dict):
+                url = item.get('hiRes') or item.get('large')
+                if isinstance(url, str):
+                    add(url, 'gallery', 'image-block-initial')
+    else:
+        for match in re.finditer(r'["\']hiRes["\']\s*:\s*["\'](https?:\\?/\\?/[^"\']+)["\']', html):
+            add(match.group(1), 'gallery', 'image-block-hiRes')
+
+    # A thumbnail strip can survive even if the script with its full-sized
+    # images failed to load. A lone landing image cannot establish coverage.
+    strip = ids.get('altImages')
+    thumbnail_slots = [node for node in strip.walk() if node.tag == 'li'
+                       and 'imageThumbnail' in node.attrs.get('class', '').split()] if strip else []
+    gallery_incomplete = (len(thumbnail_slots) > len(found)
+                          or any(not isinstance(item, dict) or not (item.get('hiRes') or item.get('large'))
+                                 for item in selected))
+
 
     # Images inside these content roots belong to this listing, unlike carousel
     # recommendations elsewhere on the page.
@@ -212,7 +238,7 @@ def extract_image_candidates(html, nodes, ids, expected_asin):
             for url, source in _background_urls_from_node(node):
                 add(url, role, source)
     candidates = list(found.values())
-    return candidates[:MAX_IMAGE_CANDIDATES], len(candidates) > MAX_IMAGE_CANDIDATES
+    return candidates[:MAX_IMAGE_CANDIDATES], gallery_incomplete or len(candidates) > MAX_IMAGE_CANDIDATES
 
 
 def parse_listing(html, expected_asin):

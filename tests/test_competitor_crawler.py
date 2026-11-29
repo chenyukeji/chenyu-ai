@@ -36,6 +36,23 @@ IMAGE_PAGE = '''<html><body><input id="ASIN" value="B012345678">
 
 
 class CrawlerTests(unittest.TestCase):
+    def test_gallery_uses_current_variant_and_large_fallback(self):
+        main = 'https://m.media-amazon.com/images/I/main.jpg'
+        detail = 'https://m.media-amazon.com/images/I/detail.jpg'
+        other = 'https://m.media-amazon.com/images/I/other.jpg'
+        page = IMAGE_PAGE + """<script>var cfg = {'colorImages': {'initial': A.$.parseJSON('[{"hiRes":"%s"},{"hiRes":null,"large":"%s"}]'), "blue":[{"hiRes":"%s"}]}}</script>""" % (main, detail, other)
+        result = crawler.parse_listing(page, 'B012345678')
+        self.assertEqual([im['url'] for im in result['_image_candidates'] if 'gallery' in im['roles']], [main, detail])
+        self.assertFalse(result['_images_truncated'])
+
+    def test_incomplete_thumbnail_strip_blocks_only_missing_gallery_sources(self):
+        def strip(*classes):
+            return '<div id="altImages"><ul>' + ''.join(f'<li class="{cls}"></li>' for cls in classes) + '</ul></div>'
+        incomplete = IMAGE_PAGE + strip('imageThumbnail', 'imageThumbnail', 'videoThumbnail')
+        self.assertTrue(crawler.parse_listing(incomplete, 'B012345678')['_images_truncated'])
+        complete = IMAGE_PAGE + strip('imageThumbnail', 'videoThumbnail')
+        self.assertFalse(crawler.parse_listing(complete, 'B012345678')['_images_truncated'])
+
     def test_parse_quick_view_bullets(self):
         html = ('<span id="productTitle">Pearl necklace</span>'
                 '<input id="ASIN" value="B012345678">'

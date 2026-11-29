@@ -32,7 +32,7 @@ def rels(z, part):
 def extract(source, out):
     source = Path(source)
     out = Path(out) if out is not None else None
-    if source.suffix.lower() != '.xlsx':
+    if source.suffix.lower() != '.xlsx' and not (out is None and zipfile.is_zipfile(source)):
         raise ValueError('Only .xlsx supported; convert other formats on a copy.')
     if out is not None and out.exists() and any(out.iterdir()):
         raise ValueError('Output directory must be empty.')
