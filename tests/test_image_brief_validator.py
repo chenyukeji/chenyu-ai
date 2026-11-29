@@ -624,7 +624,7 @@ def test_matching_words_from_another_source_do_not_satisfy_coverage():
     assert any('additional_references[0]' in error and 'unmapped' in error for error in result['errors'])
 
 
-def test_no_reference_assets_and_failed_link_are_supported():
+def test_no_reference_assets_are_supported_but_failed_link_blocks_delivery():
     data = package()
     data['primary_reference'] = None
     for task in data['image_tasks']:
@@ -637,7 +637,7 @@ def test_no_reference_assets_and_failed_link_are_supported():
     data['additional_references'] = [{'asin': 'B0FAILED12', 'coverage_status': 'failed', 'images': []}]
     assert not VALIDATOR.validate(data)['ready_for_delivery']
     data['additional_references'][0]['coverage_note'] = '补查后仍访问失败，主图/图册/A+ 均未读到'
-    assert VALIDATOR.validate(data)['ready_for_delivery']
+    assert not VALIDATOR.validate(data)['ready_for_delivery']
 
 
 def test_visual_direction_duplicate_information_and_dimension_evidence():

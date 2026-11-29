@@ -555,8 +555,8 @@ def validate_visual_contract(image_brief, errors):
             continue
         if status in ('complete', 'partial') and not images:
             errors.append(f'{ref_path}.images cannot be empty for readable coverage')
-        if status == 'failed' and images:
-            errors.append(f'{ref_path} has images; use partial coverage instead of failed')
+        if status == 'failed':
+            errors.append(f'{ref_path} failed gallery must be recovered before delivery')
         for index, source in enumerate(images):
             path = f'{ref_path}.images[{index}]'
             if not isinstance(source, dict):
@@ -846,10 +846,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('image_brief_package', type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--research', type=Path, help='Existing crawler competitors.json with snapshot and images')
+    parser.add_argument('--input', dest='inputs', type=Path, action='append', help='Original prompt or workbook for standalone runs')
     args = parser.parse_args()
 
     image_brief = json.loads(args.image_brief_package.read_text(encoding='utf-8'))
     result = validate(image_brief)
+    from gallery_review import gallery_errors
+    result['errors'].extend(gallery_errors(args.image_brief_package, image_brief, args.research, args.inputs, uploaded_final_scene))
+    result['ready_for_delivery'] = not result['errors']
     payload = json.dumps(result, ensure_ascii=False, indent=2)
     if args.output:
         args.output.write_text(payload + '\n', encoding='utf-8')

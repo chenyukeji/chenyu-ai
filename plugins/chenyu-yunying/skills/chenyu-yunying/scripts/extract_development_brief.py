@@ -30,10 +30,11 @@ def rels(z, part):
 
 
 def extract(source, out):
-    source, out = Path(source), Path(out)
+    source = Path(source)
+    out = Path(out) if out is not None else None
     if source.suffix.lower() != '.xlsx':
         raise ValueError('Only .xlsx supported; convert other formats on a copy.')
-    if out.exists() and any(out.iterdir()):
+    if out is not None and out.exists() and any(out.iterdir()):
         raise ValueError('Output directory must be empty.')
     result = {'source': str(source.resolve()), 'sheets': [], 'links': [], 'images': [],
               'media': [], 'attachments': [], 'warnings': []}
@@ -53,7 +54,8 @@ def extract(source, out):
         members = z.infolist()
         if len(members) > 20000 or sum(m.file_size for m in members) > 300 * 1024 * 1024:
             raise ValueError('Workbook exceeds extraction size limits.')
-        out.mkdir(parents=True, exist_ok=True)
+        if out is not None:
+            out.mkdir(parents=True, exist_ok=True)
         names = set(z.namelist())
         shared = []
         if 'xl/sharedStrings.xml' in names:
@@ -61,7 +63,7 @@ def extract(source, out):
                       for n in ET.fromstring(z.read('xl/sharedStrings.xml'))]
         media = {}
         for name in sorted(names):
-            if name.startswith('xl/media/') and not name.endswith('/'):
+            if out is not None and name.startswith('xl/media/') and not name.endswith('/'):
                 dest = out / ('media-%03d' % (len(media) + 1) + Path(name).suffix)
                 dest.write_bytes(z.read(name))
                 media[name] = str(dest.resolve())
@@ -125,7 +127,8 @@ def extract(source, out):
                                                  'path': media.get(ir.get('target')), 'role': 'unconfirmed'})
         if result['attachments']:
             result['warnings'].append('Embedded attachments inventoried only; not opened or executed.')
-    (out / 'manifest.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    if out is not None:
+        (out / 'manifest.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     return result
 
 
