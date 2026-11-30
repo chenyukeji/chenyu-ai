@@ -5,7 +5,7 @@ import runpy
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
-from zipfile import BadZipFile, is_zipfile
+from zipfile import BadZipFile
 
 SKILLS = Path(__file__).resolve().parents[2]
 GALLERY = {'main', 'gallery'}
@@ -22,12 +22,18 @@ def _artifact(folder, name):
     return path
 
 
+def _is_binary_xls(file):
+    # WPS can embed a ZIP of pictures inside a binary XLS workbook.
+    with file.open('rb') as stream:
+        return stream.read(8) == bytes.fromhex('D0CF11E0A1B11AE1')
+
+
 def _input_links(inputs, extractor):
     if not inputs:
         return []
     urls = []
     for file in inputs:
-        if file.suffix.lower() == '.xls' and not is_zipfile(file):
+        if file.suffix.lower() == '.xls' and _is_binary_xls(file):
             try:
                 import xlrd
             except ImportError as exc:

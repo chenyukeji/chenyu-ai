@@ -93,3 +93,15 @@ def test_downloads_current_identity_and_web_row_must_match(tmp_path):
     data['competitors'][0]['final_url'] = LINK.replace(ASIN, 'B087654321')
     report.write_text(json.dumps(data))
     assert audit(path, package)
+
+
+def test_binary_xls_with_embedded_zip_uses_the_binary_reader(tmp_path):
+    detect = runpy.run_path(str(SCRIPTS/'chenyu-zuotuyaoqiu/scripts/gallery_review.py'))['_is_binary_xls']
+    book = tmp_path/'brief.xls'
+    book.write_bytes(bytes.fromhex('D0CF11E0A1B11AE1'))
+    with ZipFile(book, 'a') as archive:
+        archive.writestr('embedded/picture.bin', b'picture')
+    assert detect(book)
+    with ZipFile(book, 'w') as archive:
+        archive.writestr('xl/workbook.xml', '<workbook/>')
+    assert not detect(book)

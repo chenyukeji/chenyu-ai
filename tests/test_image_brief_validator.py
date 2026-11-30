@@ -1000,6 +1000,19 @@ def test_explicit_final_scene_layouts_keep_default_four_grid_guard():
                for error in VALIDATOR.validate(data)['errors'])
 
 
+def test_six_panels_require_one_requested_layout_and_six_distinct_cells():
+    quote = '多场景图，' + '；'.join('第' + n + '个场景' + place for n, place in zip('一二三四五六', '甲乙丙丁戊己'))
+    task = {'type': 'scene', 'final_scene_instruction': {'layout': 'six_panel', 'quote': quote},
+            'source_brief': quote, 'scene_cells': [{'position': str(i), 'output_scene': str(i)} for i in range(6)]}
+    assert VALIDATOR.explicit_final_scene(task)
+    task['final_scene_instruction']['quote'] = task['source_brief'] = '提供六张参考照片'
+    assert not VALIDATOR.explicit_final_scene(task)
+    task['final_scene_instruction']['quote'] = task['source_brief'] = '按六格拼图排版'
+    assert VALIDATOR.explicit_final_scene(task)
+    task['scene_cells'][5]['output_scene'] = task['scene_cells'][0]['output_scene']
+    assert not VALIDATOR.explicit_final_scene(task)
+
+
 def test_two_photos_without_a_collage_instruction_do_not_authorize_two_panels():
     task = {'type': 'scene', 'final_scene_instruction': {'layout': 'two_panel', 'quote': '请提供两张图片作为参考'}}
     assert not VALIDATOR.explicit_final_scene(task)

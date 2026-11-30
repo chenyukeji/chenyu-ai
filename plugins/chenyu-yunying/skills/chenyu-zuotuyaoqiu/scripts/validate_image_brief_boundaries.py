@@ -121,6 +121,21 @@ def explicit_final_scene(task, image_brief=None):
         return bool(re.search(r'两格|双格|两联|双联|双幅拼图|(?:两|二|2)[张幅]图?(?:片|像)?[^，。；\n]{0,12}(?:拼|合成|组合成)|two[- ]panel|diptych', quote, re.I))
     if layout == 'three_panel':
         return bool(re.search(r'三格|三联|three.panel', quote, re.I))
+    if layout == 'six_panel':
+        cells = task.get('scene_cells')
+        if not isinstance(cells, list) or len(cells) != 6 or not all(isinstance(c, dict) for c in cells):
+            return False
+        for field in ('position', 'output_scene'):
+            values = [cell.get(field) for cell in cells]
+            if not all(isinstance(v, str) and v.strip() for v in values) or len({v.strip() for v in values}) != 6:
+                return False
+        brief = task.get('source_brief')
+        if brief is not None and (not isinstance(brief, str) or quote.strip() != brief.strip()):
+            return False
+        if re.search(r'六(?:宫)?格|6(?:宫)?格|six[- ]panel', quote, re.I):
+            return True
+        return ('多场景图' in quote and re.findall(r'第([一二三四五六七八九十]+)个场景', quote)
+                == list('一二三四五六'))
     if layout == 'single_scene':
         return bool(re.search(r'单幅|单景|一张[^。\n]{0,60}场景|single.scene', quote, re.I)
                     or uploaded_final_scene(task, image_brief, quote))
