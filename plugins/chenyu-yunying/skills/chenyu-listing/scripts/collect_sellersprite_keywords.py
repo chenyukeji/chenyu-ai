@@ -12,6 +12,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 # Also support importlib-based callers without an installed Python package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,6 +22,8 @@ from sellersprite_session import (launch_context, ensure_login, auth_state,
 MARKET_IDS = {"US": 1, "UK": 3, "DE": 4, "FR": 5, "IT": 35691, "ES": 44551}
 ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 BASE_URL = "https://www.sellersprite.com/v3/keyword-reverse/"
+RECENT_PERIOD = re.compile(r"(?:最近|近)\s*30\s*天|(?:last|past)\s*30\s*days", re.I)
+EMPTY_RESULTS = re.compile(r"^(?:主人\s*[-~～]\s*)?暂无相关数据(?:哦)?[!！]?$")
 
 
 def parse_request(value: str) -> tuple[str, str]:
@@ -31,6 +34,17 @@ def parse_request(value: str) -> tuple[str, str]:
     if market not in MARKET_IDS or not ASIN_RE.fullmatch(asin):
         raise ValueError(f"invalid market or ASIN in {value!r}")
     return market, asin
+
+
+def parse_seasonal_month(value: str) -> tuple[tuple[str, str], str]:
+    request, _, month = value.partition("=")
+    try:
+        key = parse_request(request)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    if not re.fullmatch(r"[0-9]{4}-(?:0[1-9]|1[0-2])", month):
+        raise argparse.ArgumentTypeError("seasonal month must be MARKET:ASIN=YYYY-MM")
+    return key, month
 
 
 def extract_rows(page) -> list[dict]:
@@ -65,8 +79,47 @@ def login(page, username: str, password: str) -> None:
         raise RuntimeError("SellerSprite reverse-ASIN form is unavailable")
 
 
-def collect(page, market: str, asin: str) -> dict:
+def assert_keyword_access(page) -> None:
     assert_access(page)
+    if page.get_by_text("机器人检测", exact=True).first.is_visible():
+        reason = "sellersprite_security_challenge_requires_user"
+        page.context._chenyu_sellersprite_store.failed(reason)
+        raise SessionError(reason)
+
+
+def period_pattern(month: str | None) -> re.Pattern:
+    if month is None:
+        return RECENT_PERIOD
+    year, number = month.split("-")
+    return re.compile(rf"{year}(?:[-/]|\s*年\s*)0?{int(number)}\s*月?")
+
+
+def select_period(page, control, period: re.Pattern) -> bool:
+    if period.fullmatch(control.input_value().strip()):
+        return True
+    control.click()
+    options = page.locator(".el-select-dropdown__item:visible")
+    options.first.wait_for(state="visible", timeout=5000)
+    option = options.filter(has_text=re.compile(rf"^\s*(?:{period.pattern})\s*$", period.flags)).first
+    if not option.count() or "is-disabled" in (option.get_attribute("class") or "").split():
+        page.keyboard.press("Escape")
+        return False
+    option.click()
+    if not period.fullmatch(control.input_value().strip()):
+        raise SessionError("sellersprite_query_period_mismatch")
+    return True
+
+
+def result_matches(url: str, market: str, asin: str) -> bool:
+    parsed = urlsplit(url)
+    params = parse_qs(parsed.query)
+    return (parsed.scheme == "https" and parsed.netloc == "www.sellersprite.com"
+            and parsed.path.rstrip("/") == "/v3/keyword-reverse"
+            and params.get("q") == [asin] and params.get("marketId") == [str(MARKET_IDS[market])])
+
+
+def collect_period(page, market: str, asin: str, month: str | None):
+    assert_keyword_access(page)
     page.goto(f"{BASE_URL}?marketId={MARKET_IDS[market]}", wait_until="domcontentloaded")
     expected = {"US": "美国", "UK": "英国", "DE": "德国", "FR": "法国",
                 "IT": "意大利", "ES": "西班牙"}[market]
@@ -78,33 +131,59 @@ def collect(page, market: str, asin: str) -> dict:
         page.wait_for_timeout(250)
     else:
         raise RuntimeError(f"SellerSprite market mismatch: expected {market}, got {market_label}")
+    period = period_pattern(month)
+    period_control = page.locator("input:visible").nth(1)
+    assert_keyword_access(page)
+    if not select_period(page, period_control, period):
+        if month is None:
+            raise SessionError("sellersprite_query_period_unavailable")
+        return "unavailable", month, []
     page.get_by_placeholder("请输入单个ASIN或产品链接").first.fill(asin)
-    assert_access(page)
-    page.get_by_role("button", name="立即查询").click()
+    assert_keyword_access(page)
+    page.get_by_role("button", name="立即查询", exact=True).click()
     try:
-        page.wait_for_url(lambda url: f"q={asin}" in url and
-                          f"marketId={MARKET_IDS[market]}" in url, timeout=30000)
+        page.wait_for_url(lambda url: result_matches(url, market, asin), timeout=30000)
     except Exception as exc:
-        assert_access(page)
+        assert_keyword_access(page)
         raise SessionError('sellersprite_query_timeout') from exc
     try:
-        page.locator("table tbody tr td:nth-child(2) span.title[title]").first.wait_for(timeout=20000)
+        page.locator("table tbody tr td:nth-child(2) span.title[title]").first.wait_for(
+            state="attached", timeout=20000)
     except Exception:
         pass
-    assert_access(page)
+    assert_keyword_access(page)
     if auth_state(page) != "authenticated":
         page.context._chenyu_sellersprite_store.failed('sellersprite_session_lost')
         raise SessionError("sellersprite_session_lost")
+    if not result_matches(page.url, market, asin):
+        raise SessionError("sellersprite_query_scope_mismatch")
+    selected = period_control.input_value().strip()
+    if not period.fullmatch(selected):
+        raise SessionError("sellersprite_query_period_mismatch")
     rows = extract_rows(page)
-    if not rows:
-        # Empty DOM alone is not proof that SellerSprite has no keywords.
-        raise SessionError('sellersprite_query_no_verified_rows')
-    return {"marketplace": market, "asin": asin, "source_tool": "sellersprite_reverse_asin",
-            "source_url": page.url, "retrieved_at": datetime.now(timezone.utc).isoformat(),
-            "period": page.locator("input:visible").nth(1).input_value(), "rows": rows}
+    if rows:
+        return "verified", selected, rows
+    if page.get_by_text(EMPTY_RESULTS).filter(visible=True).count():
+        return "empty", selected, []
+    raise SessionError('sellersprite_query_no_verified_rows')
 
 
-def collect_requests(requests, output, open_runtime, username, password):
+def collect(page, market: str, asin: str, *, seasonal_months=(), period_attempts=None) -> dict:
+    attempts = [] if period_attempts is None else period_attempts
+    for month in (None, *seasonal_months):
+        status, period, rows = collect_period(page, market, asin, month)
+        attempts.append({"period": period, "status": status})
+        if rows:
+            result = {"marketplace": market, "asin": asin, "source_tool": "sellersprite_reverse_asin",
+                      "source_url": page.url, "retrieved_at": datetime.now(timezone.utc).isoformat(),
+                      "period": period, "rows": rows}
+            if seasonal_months:
+                result["period_attempts"] = attempts
+            return result
+    raise SessionError("sellersprite_query_no_verified_rows")
+
+
+def collect_requests(requests, output, open_runtime, username, password, *, seasonal_months=None):
     results, failures = [], []
     pending = [{'marketplace': market, 'asin': asin, 'status': 'not_run'} for market, asin in requests]
 
@@ -120,11 +199,18 @@ def collect_requests(requests, output, open_runtime, username, password):
                 login(page, username, password)
                 while pending:
                     item = pending[0]
+                    key = (item['marketplace'], item['asin'])
+                    months = (seasonal_months or {}).get(key)
+                    attempts = []
                     try:
-                        results.append(collect(page, item['marketplace'], item['asin']))
+                        options = {"seasonal_months": months, "period_attempts": attempts} if months else {}
+                        results.append(collect(page, *key, **options))
                     except Exception as exc:
                         reason = str(exc) if isinstance(exc, SessionError) else 'sellersprite_query_failed'
-                        failures.append({**item, 'status': 'failed', 'reason': reason})
+                        failure = {**item, 'status': 'failed', 'reason': reason}
+                        if attempts:
+                            failure['period_attempts'] = attempts
+                        failures.append(failure)
                         pending.pop(0)
                         checkpoint()
                         # Stop the batch on any unverified query; retain all not-run requests.
@@ -144,15 +230,25 @@ def collect_requests(requests, output, open_runtime, username, password):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--request", action="append", required=True, help="MARKET:ASIN; repeatable")
+    parser.add_argument("--seasonal-month", action="append", type=parse_seasonal_month, default=[],
+                        help="MARKET:ASIN=YYYY-MM; try after an empty recent period; repeatable")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     requests = [parse_request(value) for value in args.request]
+    seasonal_months = {}
+    for key, month in args.seasonal_month:
+        if key not in requests:
+            parser.error("--seasonal-month must match a --request")
+        months = seasonal_months.setdefault(key, [])
+        if month not in months:
+            months.append(month)
     username = os.environ.get("CHENYU_SELLERSPRITE_USERNAME", "").strip()
     password = os.environ.get("CHENYU_SELLERSPRITE_PASSWORD", "")
     if not username or not password:
         raise SystemExit("SellerSprite credentials are unavailable to this task")
     from playwright.sync_api import sync_playwright
-    results, failures = collect_requests(requests, args.out, sync_playwright, username, password)
+    results, failures = collect_requests(requests, args.out, sync_playwright, username, password,
+                                        seasonal_months=seasonal_months)
     print(f"Collected {len(results)} SellerSprite ASIN queries; {len(failures)} failed; output: {args.out}")
     if failures:
         raise SystemExit(1)
