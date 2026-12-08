@@ -145,7 +145,7 @@ def explicit_final_scene(task, image_brief=None):
 def uploaded_final_scene(task, image_brief, quote):
     """Accept a single scene from the example explicitly cited in its workbook row."""
     brief = task.get('source_brief')
-    if (not image_brief or image_brief.get('schema_version') not in (2, 3)
+    if (not image_brief or image_brief.get('schema_version') not in (2, 3, 4)
             or task.get('scene_mode') != 'single_scene'
             or not isinstance(brief, str) or quote.strip() != brief.strip()
             or not re.match(r'\s*(?:请\s*)?(?:参考|参照|按|沿用)\s*(?:(?:本行|原表)(?:的)?)?\s*例图', quote)
@@ -171,7 +171,7 @@ def uploaded_final_scene(task, image_brief, quote):
 
 def single_uploaded_edit(image_brief, product, tasks):
     """Recognize a one-image edit anchored to an uploaded original."""
-    if (image_brief.get('schema_version') not in (2, 3) or len(image_brief['products']) != 1
+    if (image_brief.get('schema_version') not in (2, 3, 4) or len(image_brief['products']) != 1
             or len(tasks) != 1 or product.get('image_count') != 1):
         return ''
     task = tasks[0]
@@ -207,6 +207,66 @@ def exact_replacement_dimension(label, quote):
     return bool(match and label == match[2]
                 and not dimension_label_error(label.replace('/', 'in/', 1)))
 
+
+
+def validate_gallery_focus(task, products, own_images, edit_quote, errors):
+    path = f"$.image_tasks[{task['id']}]"
+    instructions = str(task.get('instructions') or '')
+    routed = task.get('product_ids')
+    product_ids = set(routed) if _non_empty_strings(routed) else set()
+    # Reference paths stay in the evidence package. Literal requested overlay text may include a filename.
+    execution_text = instructions
+    for line in str(task.get('on_image_text') or '').splitlines():
+        if line.strip():
+            execution_text = execution_text.replace(line.strip(), '')
+    if re.search(r'[\w-]+\.(?:png|jpe?g|webp|heic|xlsx?|xlsm)(?![a-z0-9])', execution_text, re.I):
+        errors.append(f'{path}.instructions must use embedded reference numbers instead of filenames')
+    answer = task.get('new_information')
+    if not isinstance(answer, str) or not answer.strip() or answer.strip() not in instructions:
+        errors.append(f'{path}.new_information must describe a visible answer in the final instructions')
+
+    checks = task.get('product_checks')
+    covered = set()
+    for item in checks if isinstance(checks, list) else []:
+        if not isinstance(item, dict):
+            errors.append(f'{path}.product_checks entries must be objects')
+            continue
+        pid = item.get('product_id')
+        if not isinstance(pid, str):
+            errors.append(f'{path}.product_checks needs a valid product_id')
+            continue
+        product = products.get(pid, {})
+        refs = {product.get('product_content_image_id'), product.get('product_content_image_source_ref')}
+        for own in own_images:
+            if (isinstance(own, dict) and task['id'] in (own.get('mapped_task_ids') or [])
+                    and (own.get('product_id') == pid or (not own.get('product_id') and product_ids == {pid}))):
+                refs.add(own.get('id'))
+        expected, source = item.get('expected'), item.get('source_ref')
+        if (not product or pid not in product_ids or not isinstance(source, str) or not source.strip()
+                or source not in refs or not isinstance(expected, str) or not expected.strip()
+                or expected.strip() not in instructions):
+            errors.append(f'{path}.product_checks requires current variant evidence and a visible detail in instructions')
+        else:
+            covered.add(pid)
+    if not product_ids or covered != product_ids:
+        errors.append(f'{path}.product_checks must cover each product in this image')
+
+    if task.get('type') != 'size' or edit_quote:
+        return
+    labels = task.get('dimension_labels')
+    arrows = task.get('dimension_arrows')
+    bound = []
+    clauses = re.split(r'[。；;\n]', instructions)
+    for arrow in arrows if isinstance(arrows, list) else []:
+        if not isinstance(arrow, dict):
+            continue
+        parts = [arrow.get(key) for key in ('label', 'endpoints', 'placement')]
+        if all(isinstance(v, str) and v.strip() for v in parts) and any(
+                all(v in clause for v in parts) for clause in clauses):
+            bound.append(parts[0])
+    if (not isinstance(labels, list) or not all(isinstance(v, str) for v in labels)
+            or not isinstance(arrows, list) or len(bound) != len(arrows) or sorted(bound) != sorted(labels)):
+        errors.append(f'{path}.dimension_arrows must bind each label to its endpoints and placement in the same instruction')
 
 
 def validate_visual_contract(image_brief, errors):
@@ -353,13 +413,39 @@ def validate_visual_contract(image_brief, errors):
             if final.get('type') != 'four_grid' and not explicit_final_scene(final, image_brief):
                 errors.append(f'$.image_tasks for product {product_id} must end with a four_grid scene image')
         seen_information = set()
+        seen_questions = set()
+        seen_modules = {}
         for task in product_tasks:
             information = ' '.join(words(task.get('new_information', '')))
             if information and information in seen_information:
                 errors.append(f'$.image_tasks for product {product_id} repeats new_information: {task["id"]}')
             seen_information.add(information)
+            if image_brief.get('schema_version') == 4:
+                raw = task.get('buyer_question')
+                question = ''.join(words(raw)) if isinstance(raw, str) else ''
+                if not question or question in seen_questions:
+                    errors.append(f'$.image_tasks for product {product_id} requires a distinct buyer_question: {task["id"]}')
+                seen_questions.add(question)
+                # The same reference can support different facts. Compare the mapped
+                # visual content, not merely the source image, title or background.
+                modules = frozenset(
+                    (m['source_image_id'], ''.join(words(m['source_content'])))
+                    for m in (task.get('content_mappings') or []) if isinstance(m, dict)
+                    and isinstance(m.get('source_image_id'), str) and isinstance(m.get('source_content'), str)
+                    and m['source_image_id'] and m['source_content'].strip()
+                )
+                for peer in seen_modules.get(modules, []) if modules else []:
+                    differences = task.get('distinct_from')
+                    detail = differences.get(peer) if isinstance(differences, dict) else None
+                    if not isinstance(detail, str) or not detail.strip() or detail not in task.get('instructions', ''):
+                        errors.append(f'{task["id"]} reuses the same visual modules as {peer}; merge or give a visible distinct_from detail')
+                seen_modules.setdefault(modules, []).append(task['id'])
 
+    products_by_id = {p['id']: p for p in products if isinstance(p, dict) and isinstance(p.get('id'), str)}
     for task_id, task in tasks.items():
+        if image_brief.get('schema_version') == 4:
+            validate_gallery_focus(task, products_by_id, image_brief.get('own_images') or [],
+                                   single_edits.get(task_id), errors)
         task_type = task.get('type')
         if 'final_scene_instruction' in task and (task_id not in final_scene_tasks or not explicit_final_scene(task, image_brief)):
             errors.append(f'$.image_tasks[{task_id}] final_scene_instruction requires an explicit final scene layout')
@@ -652,9 +738,9 @@ def validate_visual_contract(image_brief, errors):
     validate_omitted_images(seen_images, errors)
 
     schema_version = image_brief.get('schema_version', 1)
-    if schema_version not in (1, 2, 3):
-        errors.append('$.schema_version must be 1, 2 or 3')
-    if schema_version in (2, 3):
+    if schema_version not in (1, 2, 3, 4):
+        errors.append('$.schema_version must be 1, 2, 3 or 4')
+    if schema_version in (2, 3, 4):
         for task_id, task in tasks.items():
             embedded = task.get('reference_images', task.get('embedded_reference_paths', []))
             if not isinstance(embedded, list):
@@ -705,7 +791,7 @@ def validate_visual_contract(image_brief, errors):
                     'must appear in final instructions'
                 )
 
-    if schema_version == 3:
+    if schema_version in (3, 4):
         for task_id, task in tasks.items():
             context = f'$.image_tasks[{task_id}]'
             instructions = str(task.get('instructions', ''))
@@ -797,7 +883,7 @@ def validate_output_groups(image_brief, errors):
         if not _non_empty_strings(products):
             continue
         groups = task.get('output_groups')
-        required = image_brief.get('schema_version') == 3 and len(products) > 1
+        required = image_brief.get('schema_version') in (3, 4) and len(products) > 1
         if groups is None and not required and 'output_count' not in task:
             continue  # Single-product and legacy packages remain readable.
         path = f'$.image_tasks[{index}]'
@@ -860,6 +946,7 @@ def validate(image_brief):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('image_brief_package', type=Path)
+    parser.add_argument('--allow-legacy', action='store_true', help='Inspect an existing pre-v4 brief')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--research', type=Path, help='Existing crawler competitors.json with snapshot and images')
     parser.add_argument('--input', dest='inputs', type=Path, action='append', help='Original prompt or workbook for standalone runs')
@@ -867,6 +954,8 @@ def main():
 
     image_brief = json.loads(args.image_brief_package.read_text(encoding='utf-8'))
     result = validate(image_brief)
+    if image_brief.get('schema_version') != 4 and not args.allow_legacy:
+        result['errors'].append('New image briefs require schema_version=4; use --allow-legacy for historical review')
     from gallery_review import gallery_errors
     result['errors'].extend(gallery_errors(args.image_brief_package, image_brief, args.research, args.inputs, uploaded_final_scene))
     result['ready_for_delivery'] = not result['errors']

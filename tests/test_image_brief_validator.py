@@ -1047,3 +1047,60 @@ def test_final_scene_can_follow_an_explicitly_selected_embedded_workbook_example
     conflicting = quote + '，版式要四宫格'
     final.update(source_brief=conflicting, final_scene_instruction={'layout': 'single_scene', 'quote': conflicting})
     assert layout_errors(data)
+
+def focused_package():
+    data = integrated_package()
+    data['schema_version'] = 4
+    for task in data['image_tasks']:
+        answer = task['new_information']
+        task['buyer_question'] = '买家如何辨认' + answer
+        task['instructions'] += '；' + answer + '；本款滤芯呈扁圆形'
+        task['product_checks'] = [{'product_id': 'V1', 'source_ref': 'product-v1', 'expected': '本款滤芯呈扁圆形'}]
+        if task['type'] == 'size':
+            task['dimension_arrows'] = []
+            for label, edge, position in zip(task['dimension_labels'], ['左端至右端', '前沿至后沿', '底面至顶面'],
+                                             ['底部横线', '右侧纵线', '侧面标线']):
+                task['dimension_arrows'].append({'label': label, 'endpoints': edge, 'placement': position})
+                task['instructions'] += f'；{position}，{edge}，标{label}'
+    return data
+
+
+def test_v4_focus_links_questions_evidence_and_concrete_checks_to_the_visible_row():
+    data = focused_package()
+    assert VALIDATOR.validate(data)['errors'] == []
+    first, second = data['image_tasks'][:2]
+    second['buyer_question'] = first['buyer_question'] + '？'
+    second['product_checks'][0]['source_ref'] = 'another-variant-photo'
+    second['instructions'] += '；参考图片1见 dacafa_微信图片_391_27.jpg'
+    errors = VALIDATOR.validate(data)['errors']
+    for detail in ('distinct buyer_question', 'current variant evidence', 'instead of filenames'):
+        assert any(detail in error for error in errors)
+
+
+def test_v4_detects_rephrased_rows_with_the_same_source_content_and_accepts_visible_difference():
+    data = focused_package()
+    earlier, later = data['image_tasks'][1], data['image_tasks'][3]
+    later['content_mappings'] = copy.deepcopy(earlier['content_mappings'])
+    result = VALIDATOR.validate(data)['errors']
+    assert any('same visual modules' in msg for msg in result)
+    later['distinct_from'] = {earlier['id']: '剖面露出过滤层与外框的接合边缘'}
+    assert any('same visual modules' in msg for msg in VALIDATOR.validate(data)['errors'])
+    later['instructions'] += '；剖面露出过滤层与外框的接合边缘'
+    assert not any('same visual modules' in msg for msg in VALIDATOR.validate(data)['errors'])
+
+
+def test_v4_dimensions_keep_correct_value_endpoints_and_placement_together():
+    data = focused_package()
+    size = next(t for t in data['image_tasks'] if t['type'] == 'size')
+    arrows = size['dimension_arrows']
+    arrows[0]['placement'], arrows[1]['placement'] = arrows[1]['placement'], arrows[0]['placement']
+    assert any('dimension_arrows' in msg for msg in VALIDATOR.validate(data)['errors'])
+
+
+def test_v4_literal_filename_on_image_is_allowed_and_historical_brief_is_readable():
+    data = focused_package()
+    task = data['image_tasks'][1]
+    task['on_image_text'] += '\nDesign.png'
+    task['instructions'] += '；标题另含 Design.png'
+    assert not any('instead of filenames' in msg for msg in VALIDATOR.validate(data)['errors'])
+    assert VALIDATOR.validate(integrated_package())['errors'] == []
