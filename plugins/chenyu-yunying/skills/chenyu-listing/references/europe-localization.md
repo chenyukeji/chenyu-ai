@@ -11,7 +11,7 @@
 | PL | 波兰语 | Cechy | Szczegóły produktu | Użytkowanie / Pielęgnacja | Zawartość opakowania | Uwagi |
 | UK | 英式英语 | Features | Product specifications | Use / Care | Package contents | Notes |
 
-DE 检查名词大小写、复合词、语序；FR 检查性数、介词、重音；IT 检查冠词、性数和属性搭配；ES 使用西班牙当地用语；UK 使用英式拼写。所有语言使用自然句式，不模仿示例逐词首字母大写或生硬埋词；逗号、分号和冒号后的空格按当地语言规范处理。
+按目标站正常书写标题、亮点和五点小标题：德语名词及专名大写、句中连词和普通形容词按语法小写；法、意、西、波及英国站采用当地自然标题、屈折、语序和习惯搭配。保留品牌、型号、缩写、重音、连字符及计量单位。
 
 多站点任务先形成一份稳定的英文语义提纲，逐项固定事实、功能、买家价值和限制。若 UK 是目标站点，先完成 UK 文案；DE/FR/IT/ES/PL 按 Item Name、Item Highlights、每条五点和详情信息块分别本地化，不整段直译，并结合各站点可用竞品样本和关键词调整表达。事实必须一致，但句式、关键词和卖点顺序可以不同。UK 不在目标站点时，英文提纲只作内部桥接，不额外交付英国站 Listing。
 

@@ -15,7 +15,7 @@ MARKETS = {
     'UK': ('en-GB', ('Features', 'Product specifications', 'Package contents')),
 }
 ASIN = re.compile(r'\bB0[A-Z0-9]{8}\b', re.I)
-NUMBERED_BULLET_SOURCE = re.compile(r'\b(B0[A-Z0-9]{8})\s*第\s*([1-5])\s*点', re.I)
+NUMBERED_BULLET_SOURCE = re.compile(r'\b(B0[A-Z0-9]{8})\s*第\s*([1-9][0-9]?)\s*点', re.I)
 PLACEHOLDER = re.compile(r'\[(?:brand|marque|marca|marke|marchio|品牌|待确认|todo)\]', re.I)
 INTERNAL_VARIANT_CODE = re.compile(
     r'\b(?:design|diseño|disegno|modèle|modell|modello|variante|variant|style|stil|motif|muster)'
@@ -378,13 +378,17 @@ def validate_buyer_copy(errors, market, variant_id, labeled_texts):
                 seen_sentences[sentence] = label
 
 
-def validate_chinese_translations(errors, market, variant_id, translations, source_description):
+def validate_chinese_translations(errors, market, variant_id, translations, source_description, empty_search=False):
     """Require complete Chinese translations and reject internal workflow narration."""
     if not isinstance(translations, dict):
         errors.append(f'{market}/{variant_id} translations must be an object')
         return
     required = ('title', 'item_highlights', 'description', 'search_terms')
     for field in required:
+        if field == 'search_terms' and empty_search:
+            if str(translations.get(field, '')).strip():
+                errors.append(f'{market}/{variant_id} empty search terms must have an empty translation')
+            continue
         if not str(translations.get(field, '')).strip():
             errors.append(f'{market}/{variant_id} Chinese translation for {field} is empty')
     translated_description = str(translations.get('description', ''))
@@ -583,14 +587,14 @@ def validate_field_fact_ids(errors, market, variant_id, listing, fact_by_id):
 def source_text(competitor, source_field):
     if source_field in ('title', 'description', 'aplus_text'):
         return str(competitor.get(source_field, ''))
-    match = re.fullmatch(r'bullet_([1-5])', str(source_field))
+    match = re.fullmatch(r'bullet_([1-9][0-9]?)', str(source_field))
     bullets = competitor.get('bullets', [])
     if match and isinstance(bullets, list) and len(bullets) >= int(match.group(1)):
         return str(bullets[int(match.group(1)) - 1])
     return ''
 
 
-def validate_phrase_sources(errors, market, variant_id, listing, field, competitors, fact_by_id, strict=False):
+def validate_phrase_sources(errors, market, variant_id, listing, field, competitors, fact_by_id, strict=False, reverse_audits=()):
     key = f'{field}_phrase_sources'
     sources = listing.get(key)
     if not isinstance(sources, list) or not sources:
@@ -615,18 +619,25 @@ def validate_phrase_sources(errors, market, variant_id, listing, field, competit
         if asin:
             source_field = str(source.get('source_field', '')).strip()
             source_phrase = str(source.get('source_phrase', '')).strip()
-            if field == 'title' and source_field != 'title':
+            reverse = source_field == 'reverse_asin' and field == 'title' and bool(source.get('source_marketplace')) and any(
+                a.get('source_tool') == 'sellersprite_reverse_asin' and a.get('source_asin') == asin
+                and a.get('source_phrase') == source_phrase and a.get('source_marketplace') == source.get('source_marketplace')
+                and str(a.get('phrase', '')).casefold() == phrase.casefold()
+                and (a.get('decision') == 'adopt' or a.get('exclusion_reason') == 'front_end_covered')
+                and a.get('specificity') == 'product_specific' and a.get('search_intent') != 'different_product'
+                for a in reverse_audits)
+            if field == 'title' and source_field != 'title' and not reverse:
                 errors.append(f'{market}/{variant_id} {key} must use competitor title sources only')
                 continue
             matches = [item for item in competitors
                        if str(item.get('asin', '')).strip().upper() == asin]
-            if not matches or source_field not in ('title', *(f'bullet_{i}' for i in range(1, 6))):
+            if not matches or (not reverse and source_field != 'title' and not re.fullmatch(r'bullet_[1-9][0-9]?', source_field)):
                 errors.append(f'{market}/{variant_id} {key} invalid competitor source: {asin}/{source_field}')
                 continue
-            if not source_phrase or not any(source_phrase.casefold() in source_text(item, source_field).casefold()
+            if not source_phrase or not reverse and not any(source_phrase.casefold() in source_text(item, source_field).casefold()
                                             for item in matches):
                 errors.append(f'{market}/{variant_id} {key} source_phrase not found in {asin}/{source_field}: {source_phrase}')
-            label = '标题' if source_field == 'title' else f'第{source_field[-1]}点'
+            label = '反查词' if reverse else ('标题' if source_field == 'title' else f'第{source_field[7:]}点')
             citation = f'{asin} {label}'
             if not any(phrase.casefold() in segment.casefold()
                        and citation in segment.upper()
@@ -646,6 +657,8 @@ def validate_phrase_sources(errors, market, variant_id, listing, field, competit
             if not any(phrase.casefold() in segment.casefold()
                        and fact_id in segment for segment in reference_segments):
                 errors.append(f'{market}/{variant_id} {key} visible reference must map {phrase} to fact {fact_id}')
+    if field == 'title' and reverse_audits and not any(isinstance(s, dict) and s.get('source_field') == 'title' for s in sources):
+        errors.append(f'{market}/{variant_id} title needs a reference title as its product anchor')
     if competitors and not has_competitor_source:
         errors.append(f'{market}/{variant_id} {key} needs at least one competitor title/bullet source')
     if competitors and field == 'title':
@@ -721,13 +734,13 @@ def validate_clause_sources(errors, market, variant_id, listing, competitors, fa
                 if asin:
                     source_field = str(source.get('source_field', ''))
                     original = visible_source_text(source.get('source_phrase', ''))
-                    if field.startswith('bullet_') and source_field not in tuple(f'bullet_{i}' for i in range(1, 6)):
+                    if field.startswith('bullet_') and not re.fullmatch(r'bullet_[1-9][0-9]?', source_field):
                         errors.append(f'{context} must use competitor bullet sources only')
                         continue
                     allowed = ('title', 'description', 'aplus_text', *(f'bullet_{i}' for i in range(1, 6)))
                     matches = [item for item in competitors
                                if str(item.get('asin', '')).upper() == asin]
-                    if source_field not in allowed or not original or not any(
+                    if (source_field not in allowed and not re.fullmatch(r'bullet_[1-9][0-9]?', source_field)) or not original or not any(
                         original.casefold() in visible_source_text(source_text(item, source_field)).casefold()
                         for item in matches
                     ):
@@ -739,7 +752,7 @@ def validate_clause_sources(errors, market, variant_id, listing, competitors, fa
                             description_source_found = True
                     label = {'title': '标题', 'description': '详情', 'aplus_text': 'A+'}.get(source_field)
                     if label is None:
-                        label = f'第{source_field[-1:]}点'
+                        label = f'第{source_field.removeprefix("bullet_")}点'
                     required = [text, f'{asin} {label}', original]
                 else:
                     fact_id = str(source.get('fact_id', ''))
@@ -842,7 +855,7 @@ def validate_search_localization(errors, audit, *, source_supported=False):
         errors.append(f'{label} decision must be adopt or exclude')
     if audit.get('decision') == 'exclude':
         if audit.get('exclusion_reason') not in (
-                'front_end_covered', 'product_mismatch', 'low_relevance', 'byte_limit', 'fallback_not_needed'):
+                'front_end_covered', 'product_mismatch', 'low_relevance', 'byte_limit', 'fallback_not_needed', 'low_incremental_value'):
             errors.append(f'{label} exclusion must be based on localized coverage, product match, relevance or bytes; source language and absent local volume are not exclusion reasons')
         detail = audit.get('exclusion_detail')
         if not isinstance(detail, str) or not detail.strip():
@@ -868,6 +881,7 @@ def keyword_coverage(data):
     Does not generate phrases, judge meaning or certify research completeness.
     Keeping whole phrases alongside token placement makes those reviews possible.
     """
+    quality = data.get('search_term_policy_version') == 5
     reports = []
     source_concepts = data.get('search_term_concepts')
     concepts = {c['id'] for c in source_concepts if isinstance(c, dict) and isinstance(c.get('id'), str)} if isinstance(source_concepts, list) else set()
@@ -897,8 +911,9 @@ def keyword_coverage(data):
                         and len(' '.join([text, *sorted(missing)]).strip().encode('utf-8')) <= SEARCH_TERMS_MAX_BYTES)):
                 incorrect_exclusions.append(phrase)
             if decision == 'adopt':
-                adopted.update(tokens)
-                missing_adopted.update(missing)
+                expected = reviewed_backend_tokens(audit) if quality else tokens
+                adopted.update(expected)
+                missing_adopted.update(expected - front - backend)
             rows.append({
                 'phrase': phrase, 'concept_id': audit.get('concept_id'),
                 'source_phrase': audit.get('source_phrase'), 'source_asin': audit.get('source_asin'),
@@ -912,7 +927,8 @@ def keyword_coverage(data):
                 'exact_front_end_fields': [key for key, value in fields.items() if contains(value, phrase)],
                 'front_end_tokens_by_field': {key: sorted(tokens & values) for key, values in field_tokens.items()
                                              if tokens & values},
-                'backend_tokens': sorted(tokens & backend), 'uncovered_tokens': sorted(missing),
+                'backend_tokens': sorted(tokens & backend),
+                'uncovered_tokens': sorted(reviewed_backend_tokens(audit) - backend if quality and decision == 'adopt' else missing),
                 'placement': ('excluded' if decision == 'exclude' else
                               'uncovered' if missing else 'front_end' if tokens and tokens <= front else
                               'backend' if tokens and tokens <= backend else 'across_fields'),
@@ -922,7 +938,7 @@ def keyword_coverage(data):
         previous = set(words(listing.get('previous_search_terms', ''))) - stops
         reviewed_removals = set()
         for entry in listing.get('previous_term_exclusions', []) or []:
-            if (isinstance(entry, dict) and entry.get('reason') in ('product_mismatch', 'low_relevance', 'byte_limit')
+            if (isinstance(entry, dict) and entry.get('reason') in ('product_mismatch', 'low_relevance', 'low_incremental_value', 'byte_limit')
                     and str(entry.get('detail') or '').strip()):
                 reviewed_removals.update(words(entry.get('term', '')))
         lost = previous - front - backend
@@ -934,7 +950,7 @@ def keyword_coverage(data):
             actions.append('reconcile_backend_with_reviewed_candidates')
         if lost - reviewed_removals:
             actions.append('review_lost_previous_terms')
-        if byte_count < SEARCH_TERMS_TARGET_BYTES:
+        if byte_count < SEARCH_TERMS_TARGET_BYTES and not quality:
             actions.append('review_target_market_expansion')
         if byte_count > SEARCH_TERMS_MAX_BYTES:
             actions.append('reduce_to_byte_limit')
@@ -942,7 +958,7 @@ def keyword_coverage(data):
             'marketplace': market, 'variant_id': variant,
             'characters': len(text), 'utf8_bytes': byte_count,
             'remaining_bytes': max(0, SEARCH_TERMS_MAX_BYTES - byte_count),
-            'target_reached': SEARCH_TERMS_TARGET_BYTES <= byte_count <= SEARCH_TERMS_MAX_BYTES,
+            'target_reached': byte_count <= SEARCH_TERMS_MAX_BYTES and (quality or byte_count >= SEARCH_TERMS_TARGET_BYTES),
             'broad_candidate_count': sum(a.get('specificity') == 'related_broad' for a in audits),
             'candidate_count': len(audits), 'usable_unique_tokens': len(usable),
             'front_end_covered_tokens': len(usable & front),
@@ -968,6 +984,51 @@ def keyword_coverage(data):
                                 'next_actions': ['create_missing_listing'], 'candidates': [],
                                 'semantic_review_required': True})
     return reports
+
+
+def validate_reference_points(errors, label, listing, competitors, user_asins):
+    """Every supplied bullet needs a destination or an attribute-specific decision."""
+    points = {(c['asin'], i): text for c in competitors if c.get('asin') in user_asins
+              for i, text in enumerate(c.get('bullets') or [], 1) if isinstance(text, str) and text.strip()}
+    covered = {}
+    reviews = listing.get('reference_point_review', [])
+    if not isinstance(reviews, list):
+        errors.append(f'{label} reference_point_review must be a list')
+        return
+    for row in reviews:
+        if not isinstance(row, dict):
+            errors.append(f'{label} invalid reference_point_review entry')
+            continue
+        key = (row.get('asin'), row.get('point'))
+        quote = str(row.get('source_phrase') or '').strip().casefold()
+        if not isinstance(key[0], str) or type(key[1]) is not int or not quote or quote not in points.get(key, '').casefold():
+            errors.append(f'{label} reference point must quote a supplied original bullet')
+            continue
+        field = row.get('field')
+        if field:
+            if not isinstance(field, str) or field not in ('description', *(f'bullet_{i}' for i in range(1, 6))):
+                errors.append(f'{label} invalid reference point destination')
+                continue
+            clauses = (listing.get('clause_sources') or {}).get(field, [])
+            if not any(s.get('asin') == key[0] and s.get('source_field') == f'bullet_{key[1]}'
+                       and quote in str(s.get('source_phrase') or '').casefold()
+                       for c in clauses if isinstance(c, dict) for s in c.get('sources', []) if isinstance(s, dict)):
+                errors.append(f'{label} reference point is not backed by the cited destination {field}')
+        elif row.get('decision') not in ('conflict', 'unverified', 'duplicate', 'not_relevant') or not str(row.get('reason') or '').strip():
+            errors.append(f'{label} omitted reference point needs a specific decision and reason')
+        covered.setdefault(key, []).append(quote)
+    for key, excerpts in covered.items():
+        sentences = re.split(r'(?<=[.!?。！？；;])\s+(?=\S)', points[key].strip().casefold())
+        for sentence in sentences:
+            if len(words(sentence)) >= 3 and not any(excerpt in sentence or sentence in excerpt for excerpt in excerpts):
+                errors.append(f'{label} unreviewed reference sentence in {key[0]} #{key[1]}: {sentence[:80]}')
+    for asin, point in sorted(points.keys() - covered.keys()):
+        errors.append(f'{label} missing reference point review: {asin} #{point}')
+
+
+def reviewed_backend_tokens(audit):
+    tokens = audit.get('retained_tokens')
+    return set(tokens) if isinstance(tokens, list) and all(isinstance(t, str) for t in tokens) else set()
 
 
 def validate_broad_fallback(listing, audits, errors):
@@ -1031,7 +1092,20 @@ def validate_search_coverage(data, errors):
         label = f'{market}/{variant}'
         audits = [a for a in data.get('search_term_audits', [])
                   if a.get('marketplace') == market and a.get('variant_id') == variant]
-        validate_broad_fallback(listing, audits, errors)
+        if data.get('search_term_policy_version') == 5:
+            front = set(words(' '.join(listing_front_end_fields(listing).values()))) | SEARCH_TERMS_STOP_WORDS.get(market, set())
+            for a in audits:
+                if a.get('exclusion_reason') == 'fallback_not_needed':
+                    errors.append(f'{label} specify why the candidate has weak intent or lacks incremental value')
+                if a.get('decision') != 'adopt':
+                    continue
+                available = set(words(a.get('phrase', ''))) - front
+                kept = reviewed_backend_tokens(a)
+                if (a.get('specificity') != 'product_specific' or not isinstance(a.get('retained_tokens'), list)
+                        or not kept <= available or (available and not kept) or not str(a.get('intent_reason') or '').strip()):
+                    errors.append(f'{label} review full product intent and retained_tokens after front-end deduplication: {a.get("phrase")}')
+        else:
+            validate_broad_fallback(listing, audits, errors)
         audited_ids = {a.get('concept_id') for a in audits}
         if concept_ids - audited_ids:
             errors.append(f'{label} omits source concepts: {", ".join(sorted(concept_ids - audited_ids))}')
@@ -1064,12 +1138,13 @@ def validate_search_coverage(data, errors):
 def validate(data, *, require_current_search_policy=True, require_bullet_depth_review=False):
     errors, warnings = [], []
     search_policy = data.get('search_term_policy_version', 1)
-    if type(search_policy) is not int or search_policy not in (1, 2, 3, 4):
-        errors.append('search_term_policy_version must be 1, 2, 3 or 4')
-    if require_current_search_policy and search_policy != 4:
-        errors.append('Delivery requires search_term_policy_version=4 with AI localization and candidate-level expansion review')
+    quality = search_policy == 5
+    if type(search_policy) is not int or search_policy not in (1, 2, 3, 4, 5):
+        errors.append('search_term_policy_version must be 1 through 5')
+    if require_current_search_policy and not quality:
+        errors.append('Delivery requires search_term_policy_version=5 with reference and final-token review')
     if search_policy in (1, 2, 3):
-        warnings.append('Legacy search-term policy: upgrade to search_term_policy_version=4 before delivery')
+        warnings.append('Legacy search-term policy: upgrade to search_term_policy_version=5 before delivery')
     mapping_version = data.get('source_mapping_version', 1)
     if mapping_version not in (1, 2):
         errors.append('source_mapping_version must be 1 or 2')
@@ -1143,8 +1218,8 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
     for audit in search_term_audits:
         key = (audit.get('marketplace'), audit.get('variant_id'))
         audits_by_key.setdefault(key, []).append(audit)
-        source_supported = search_policy == 4 and audit.get('relevance_basis') == 'source_product_match'
-        if search_policy in (3, 4):
+        source_supported = search_policy in (4, 5) and audit.get('relevance_basis') == 'source_product_match'
+        if search_policy in (3, 4, 5):
             validate_search_localization(errors, audit, source_supported=source_supported)
         source_asin = str(audit.get('source_asin', '')).strip()
         if not ASIN.fullmatch(source_asin):
@@ -1163,7 +1238,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                 f'search term audit {key[0]}/{key[1]} from {source_tool} '
                 'must use source_field=title'
             )
-        if (search_policy == 4 and audit.get('decision') == 'adopt'
+        if (search_policy in (4, 5) and audit.get('decision') == 'adopt'
                 and audit.get('search_intent') == 'different_product'):
             errors.append(f'search term audit {key[0]}/{key[1]} cannot adopt a different-product search intent')
         if source_supported:
@@ -1188,7 +1263,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                 continue
         checked = audit.get('organic_results_checked')
         relevant = audit.get('relevant_results')
-        minimum_checked = 1 if search_policy == 4 else 20
+        minimum_checked = 1 if search_policy in (4, 5) else 20
         if (isinstance(checked, bool) or not isinstance(checked, int) or checked < minimum_checked):
             errors.append(
                 f'search term audit {key[0]}/{key[1]} must check at least {minimum_checked} organic results'
@@ -1206,14 +1281,14 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             errors.append(
                 f'search term audit {key[0]}/{key[1]} relevance_band must be {expected_band}'
             )
-        if search_policy != 4 and audit.get('decision') == 'adopt' and expected_band == 'low':
+        if search_policy not in (4, 5) and audit.get('decision') == 'adopt' and expected_band == 'low':
             errors.append(
                 f'search term audit {key[0]}/{key[1]} must not adopt a low-relevance phrase'
             )
-        if search_policy in (2, 3, 4) and audit.get('decision') == 'adopt':
-            if search_policy != 4 and expected_band != 'high':
+        if search_policy in (2, 3, 4, 5) and audit.get('decision') == 'adopt':
+            if search_policy not in (4, 5) and expected_band != 'high':
                 errors.append(f'search term audit {key[0]}/{key[1]} must adopt only high-relevance phrases')
-            allowed_specificity = ('product_specific', 'related_broad') if search_policy == 4 else ('product_specific',)
+            allowed_specificity = ('product_specific', 'related_broad') if search_policy in (4, 5) else ('product_specific',)
             if audit.get('specificity') not in allowed_specificity:
                 errors.append(f'search term audit {key[0]}/{key[1]} must be product_specific or reviewed related_broad (v4), not generic')
             reason = audit.get('product_match_reason')
@@ -1252,6 +1327,12 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             else:
                 expected.add((market, variant.get('id')))
 
+    references = data.get('title_candidate_audit') or {}
+    user_asins = {r.get('asin') for r in references.get('all_user_references', []) if isinstance(r, dict)} if isinstance(references, dict) else set()
+    if quality and competitors and (not user_asins or not user_asins <= {c.get('asin') for c in competitors}):
+        errors.append('current delivery requires the supplied reference ASINs')
+    if quality and mapping_version != 2:
+        errors.append('current delivery requires source_mapping_version=2')
     listing_by_key = {}
     for listing in listings:
         key = (listing.get('marketplace'), listing.get('variant_id'))
@@ -1276,7 +1357,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             errors.append(
                 f'{market}/{variant_id} title uses {len(title)} characters; maximum is {TITLE_LIMIT}'
             )
-        elif title and len(title) < TITLE_TARGET_MINIMUM:
+        elif not quality and title and len(title) < TITLE_TARGET_MINIMUM:
             warnings.append(
                 f'{market}/{variant_id} title length {len(title)} is below '
                 f'the {TITLE_TARGET_MINIMUM}-{TITLE_LIMIT} editorial target; '
@@ -1335,7 +1416,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     f'{market}/{variant_id} item_highlights uses {len(item_highlights)} '
                     f'characters; maximum is {ITEM_HIGHLIGHTS_LIMIT}'
                 )
-            elif len(item_highlights) < ITEM_HIGHLIGHTS_TARGET_MINIMUM:
+            elif not quality and len(item_highlights) < ITEM_HIGHLIGHTS_TARGET_MINIMUM:
                 warnings.append(
                     f'{market}/{variant_id} item_highlights length {len(item_highlights)} is below '
                     f'the {ITEM_HIGHLIGHTS_TARGET_MINIMUM}-{ITEM_HIGHLIGHTS_LIMIT} editorial target'
@@ -1381,9 +1462,18 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     'competitor evidence exists'
                 )
             for field in ('title', 'item_highlights'):
+                reverse_audits = [a for a in audits_by_key.get(key, []) if a.get('source_asin') in user_asins] if quality else []
                 validate_phrase_sources(
-                    errors, market, variant_id, listing, field, competitors, fact_by_id, strict=mapping_version == 2
+                    errors, market, variant_id, listing, field, competitors, fact_by_id, strict=mapping_version == 2, reverse_audits=reverse_audits
                 )
+        if quality:
+            title_asins = {a.get('source_asin') for a in audits_by_key.get(key, [])
+                           if a.get('source_tool') == 'reference_title_terms'}
+            if user_asins - title_asins:
+                errors.append(f'{market}/{variant_id} missing supplied title candidate audits')
+            validate_reference_points(errors, f'{market}/{variant_id}', listing, competitors, user_asins)
+            if title and set(words(item_highlights)) <= set(words(title)):
+                errors.append(f'{market}/{variant_id} item_highlights must add useful information beyond title')
         if mapping_version == 2:
             validate_clause_sources(errors, market, variant_id, listing, competitors, fact_by_id)
             for field in ('title', 'item_highlights'):
@@ -1432,7 +1522,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     errors.append(
                         f'{market}/{variant_id} bullet {index} body must contain 1-4 sentences'
                     )
-                if len(body) <= BULLET_BODY_TARGET or sentence_count == 1:
+                if not quality and (len(body) <= BULLET_BODY_TARGET or sentence_count == 1):
                     context = f'{market}/{variant_id} bullet {index}'
                     issue = '200 or fewer characters' if len(body) <= BULLET_BODY_TARGET else 'one sentence'
                     review = short_reviews.get(f'bullet_{index}')
@@ -1457,11 +1547,15 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             unicodedata.normalize('NFC', str(item).strip()).casefold()
             for item in title_keywords
         ]
-        if (len(title_keywords) != 3
+        if quality and any(contains(longer, shorter) for shorter in normalized_title_keywords
+                           for longer in normalized_title_keywords if shorter and shorter != longer):
+            errors.append(f'{market}/{variant_id} overlapping title phrases must count as one intent')
+        valid_count = 1 <= len(title_keywords) <= 3 if quality else len(title_keywords) == 3
+        if (not valid_count
                 or any(not item for item in normalized_title_keywords)
                 or len(set(normalized_title_keywords)) != len(title_keywords)):
             errors.append(
-                f'{market}/{variant_id} title_keywords must contain exactly 3 distinct phrases'
+                f'{market}/{variant_id} title_keywords must contain ' + ('1-3' if quality else 'exactly 3') + ' distinct phrases'
             )
             first_keyword_forms = []
         else:
@@ -1487,7 +1581,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     errors.append(
                         f'{market}/{variant_id} title keyword is not marked as core: {phrase}'
                     )
-            if item_highlights and not any(
+            if not quality and item_highlights and not any(
                 contains(item_highlights, form)
                 for phrase, normalized in zip(title_keywords, normalized_title_keywords)
                 for form in [phrase, *keyword_by_key.get((market, normalized), {}).get('aliases', [])]
@@ -1598,7 +1692,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             errors, market, variant_id, [('description', description_text)]
         )
         validate_chinese_translations(
-            errors, market, variant_id, listing.get('translations'), description
+            errors, market, variant_id, listing.get('translations'), description, empty_search=quality and not str(listing.get('search_terms', '')).strip()
         )
         validate_compatibility_copy(
             errors, market, variant_id, listing, title, item_highlights,
@@ -1691,7 +1785,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     f'keyword: {forms[0]}'
                 )
         search_terms = str(listing.get('search_terms', '')).strip()
-        if not search_terms:
+        if not search_terms and not quality:
             errors.append(f'{market}/{variant_id} search_terms is empty')
         else:
             if '\n' in search_terms or '\r' in search_terms:
@@ -1705,13 +1799,13 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     f'{market}/{variant_id} search_terms must use single spaces as separators'
                 )
             byte_count = len(search_terms.encode('utf-8'))
-            if byte_count < SEARCH_TERMS_TARGET_BYTES:
+            if byte_count < SEARCH_TERMS_TARGET_BYTES and not quality:
                 warnings.append(
                     f'{market}/{variant_id} search_terms uses only {byte_count} UTF-8 bytes; '
                     'target 240–249 when supported: expand omitted reference-title terms and '
                     'high-relevance reverse-ASIN keywords, then reviewed related broad terms if still short'
                 )
-                if search_policy in (2, 3, 4):
+                if search_policy in (2, 3, 4, 5):
                     expansion = listing.get('search_term_expansion')
                     expansion = expansion if isinstance(expansion, dict) else {}
                     queries = expansion.get('queries')
@@ -1730,7 +1824,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     f'maximum is {SEARCH_TERMS_MAX_BYTES}'
                 )
             terms = words(search_terms)
-            if len(set(terms)) <= 2:
+            if not quality and len(set(terms)) <= 2:
                 warnings.append(
                     f'{market}/{variant_id} search_terms has only {len(set(terms))} distinct '
                     'tokens; review additional target-market titles and relevant ASIN reverse '
@@ -1811,7 +1905,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                                 f'{market}/{variant_id} title-term audit source_asin must '
                                 'match a competitor record'
                             )
-                    if search_policy in (3, 4):
+                    if search_policy in (3, 4, 5):
                         for audit in audits:
                             phrase_tokens = set(words(audit.get('phrase', '')))
                             incremental = (phrase_tokens - front_end_words
@@ -1830,7 +1924,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                                            and source_phrase and contains(str(c.get('title', '')), source_phrase)
                                            for c in competitors):
                                     errors.append(f'{market}/{variant_id} original search-term source_phrase must exist in its reference title')
-                        if byte_count < SEARCH_TERMS_TARGET_BYTES:
+                        if byte_count < SEARCH_TERMS_TARGET_BYTES and not quality:
                             expansion = listing.get('search_term_expansion')
                             expansion = expansion if isinstance(expansion, dict) else {}
                             reviewed = expansion.get('reviewed_phrases')
@@ -1855,6 +1949,8 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                         for audit in adopted_audits
                         for token in words(audit.get('phrase', ''))
                     }
+                    if quality:
+                        adopted_tokens = set().union(*(reviewed_backend_tokens(a) for a in adopted_audits))
                     unaudited = sorted(set(terms) - adopted_tokens)
                     if unaudited:
                         errors.append(
@@ -1872,7 +1968,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                             f'{market}/{variant_id} search_terms omits audited incremental '
                             f'tokens: {", ".join(unused_adopted)}'
                         )
-                    if search_policy in (2, 3, 4):
+                    if search_policy in (2, 3, 4, 5):
                         for audit in audits:
                             if (audit.get('decision') != 'exclude'
                                     or audit.get('exclusion_reason') != 'byte_limit'):
@@ -1955,7 +2051,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             errors, market, variant_id, listing, fact_by_id
         )
 
-    if search_policy == 4:
+    if search_policy in (4, 5):
         validate_search_coverage(data, errors)
 
     missing = sorted(expected - set(listing_by_key))
@@ -1965,7 +2061,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
         if fact.get('status') in ('unconfirmed', 'conflict'):
             warnings.append(f'pending fact {fact.get("id")}: {fact.get("status")}')
     keyword_reports = keyword_coverage(data)
-    if search_policy == 4:
+    if search_policy in (4, 5):
         # These checks also apply without competitor records. A long field alone
         # cannot bypass the reviewed candidate pool.
         for report in keyword_reports:

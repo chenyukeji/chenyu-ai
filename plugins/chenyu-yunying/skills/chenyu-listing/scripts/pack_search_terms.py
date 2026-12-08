@@ -2,8 +2,8 @@
 
 This utility does not judge relevance or translate phrases. Supply only candidates
 already reviewed against the product and their sources, best candidates first.
-Optional broad_candidates are relevant fallback terms, used only below 240 bytes
-after all precise candidates have been considered; they never replace them.
+Current packages review the exact tokens remaining after front-end deduplication.
+The older byte-target packing format is available for historical inputs.
 """
 import argparse
 import json
@@ -50,14 +50,49 @@ def pack(marketplace, front_end, candidates, limit=249, broad_candidates=None):
             'decisions': decisions}
 
 
+def pack_reviewed(marketplace, front_end, candidates, limit=249):
+    """Pack only the incremental tokens explicitly accepted for this market."""
+    if marketplace not in SEARCH_TERMS_STOP_WORDS or type(limit) is not int or not 1 <= limit <= 249:
+        raise ValueError('Invalid marketplace or byte limit')
+    covered = set(words(visible_source_text(front_end))) | SEARCH_TERMS_STOP_WORDS[marketplace]
+    emitted, decisions = [], []
+    for row in candidates:
+        if not isinstance(row, dict) or not isinstance(row.get('phrase'), str) or not words(row['phrase']):
+            raise ValueError('Expected a reviewed candidate phrase')
+        phrase = row['phrase']
+        kept = row.get('retained_tokens')
+        available = set(words(phrase)) - covered
+        if (not isinstance(kept, list) or any(not isinstance(t, str) or t not in available for t in kept)
+                or not str(row.get('intent_reason') or '').strip()):
+            raise ValueError(f'Invalid retained_tokens or intent_reason: {phrase}')
+        new = [t for t in dict.fromkeys(kept) if t not in emitted]
+        if row.get('specificity', 'product_specific') != 'product_specific':
+            reason = 'low_relevance'
+        elif not kept:
+            reason = 'low_incremental_value' if available else 'front_end_covered'
+        elif len(' '.join(emitted + new).encode('utf-8')) > limit:
+            reason = 'byte_limit'
+        else:
+            reason = None
+            emitted.extend(new)
+        decisions.append({**row, 'decision': 'exclude' if reason else 'adopt', 'exclusion_reason': reason,
+                          'added_tokens': [] if reason else new})
+    result = ' '.join(emitted)
+    return {'search_terms': result, 'utf8_bytes': len(result.encode('utf-8')), 'characters': len(result),
+            'remaining_bytes': limit - len(result.encode('utf-8')), 'decisions': decisions}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path, help='JSON: marketplace, front_end, candidates (priority ordered)')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     data = json.loads(args.input.read_text(encoding='utf-8-sig'))
-    result = pack(data['marketplace'], data['front_end'], data['candidates'],
-                  broad_candidates=data.get('broad_candidates'))
+    if data.get('search_term_policy_version', 5) == 5:
+        result = pack_reviewed(data['marketplace'], data['front_end'], data['candidates'])
+    else:
+        result = pack(data['marketplace'], data['front_end'], data['candidates'],
+                      broad_candidates=data.get('broad_candidates'))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('x', encoding='utf-8') as output:
         json.dump(result, output, ensure_ascii=False, indent=2)

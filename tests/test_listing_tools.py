@@ -986,9 +986,88 @@ class ListingTests(unittest.TestCase):
         }
         return data
 
+    def test_current_package_accepts_short_accurate_fields_and_checks_every_reference_point(self):
+        v = package_validator
+        data = self.localized_search_package()
+        data.update(search_term_policy_version=5, source_mapping_version=2)
+        listing, ref = data['listings'][0], data['competitors'][0]
+        ref['title'] += ' ' + listing['title']
+        for a in data['search_term_audits']:
+            a['retained_tokens'] = v.words(a['phrase'])
+            a['intent_reason'] = 'Confirmed product name and incremental lookup terms'
+        listing['title_keywords'] = ['Dekoration']
+        for field, source_field in [('title', 'title'), ('item_highlights', 'bullet_1')]:
+            phrase = listing[field]
+            if field == 'item_highlights':
+                ref['bullets'][0] += ' ' + phrase
+            listing[field + '_phrase_sources'] = [dict(phrase=phrase, asin=ref['asin'], source_field=source_field,
+                                                       source_phrase=phrase, keyword='Dekoration')]
+            label = '标题' if field == 'title' else '第1点'
+            listing[field + '_reference'] = f"{phrase} ← {ref['asin']} {label}（{phrase}）"
+        listing.update(clause_sources={}, reference_point_review=[])
+        for i, text in enumerate(listing['bullets'], 1):
+            field = f'bullet_{i}'
+            # Keep the original fetched point and its exact field binding.
+            original = ref['bullets'][i-1].split(' ')[0]
+            listing['clause_sources'][field] = [dict(text=text, sources=[dict(asin=ref['asin'], source_field=field, source_phrase=original)])]
+            listing['bullet_references'][i-1] = f"{text} ← {ref['asin']} 第{i}点（{original}）"
+            listing['reference_point_review'].append(dict(asin=ref['asin'], point=i, source_phrase=original, field=field))
+        desc = v.visible_source_text(listing['description'])
+        ref['description'] = desc
+        listing['clause_sources']['description'] = [dict(text=desc, sources=[dict(asin=ref['asin'],source_field='description',source_phrase=desc)])]
+        listing['description_reference'] = f"{desc} ← {ref['asin']} 详情（{desc}）"
+        del listing['search_term_expansion']
+        result = v.validate(data, require_bullet_depth_review=True)
+        self.assertTrue(result['ready_for_delivery'],result['errors'])
+        ref['bullets'].append('Unreviewed finish')
+        self.assertTrue(any('missing reference point review' in e for e in v.validate(data)['errors']))
+        listing['reference_point_review'].append(dict(asin=ref['asin'], point=6, source_phrase='finish',
+                                                     decision='unverified', reason='Supplier changed the coating'))
+        ref['bullets'][5] += '. The mesh extends around the headband.'
+        self.assertTrue(any('unreviewed reference sentence' in e for e in v.validate(data)['errors']))
+        data['search_term_audits'][0]['retained_tokens'].pop()
+        self.assertTrue(any('without an adopted relevance audit' in e for e in v.validate(data)['errors']))
+
+    def test_reviewed_token_packing_across_categories(self):
+        with patch.dict(sys.modules, {'validate_listing_package': package_validator}):
+            packer = module('pack_search_terms')
+        cases = [('DE', 'Tischband', 'romantisches Tischband', [], ''),
+                 ('DE', 'Ohrwärmer', 'faltbare Ohrenschützer', ['ohrenschützer'], 'ohrenschützer'),
+                 ('FR', 'cravate', 'cravate à paillettes', ['paillettes'], 'paillettes'),
+                 ('UK', 'kitchen mould', 'silicone baking mould', ['silicone','baking'], 'silicone baking'),
+                 ('PL', 'filtr wymienny', 'wkład filtracyjny', ['wkład','filtracyjny'], 'wkład filtracyjny')]
+        for market, front, phrase, kept, expected in cases:
+            with self.subTest(phrase=phrase):
+                result = packer.pack_reviewed(market,front,[dict(phrase=phrase,retained_tokens=kept,
+                                                                 intent_reason='review of incremental meaning')])
+                self.assertEqual(result['search_terms'],expected)
+        with self.assertRaises(ValueError):
+            packer.pack_reviewed('DE','Filter',[dict(phrase='Ersatzfilter',retained_tokens=['fremd'],intent_reason='irrelevant')])
+
+    def test_reverse_title_phrase_needs_matching_product_market_and_query(self):
+        v = package_validator
+        asin = 'B012345678'
+        phrase = 'Valentinstagsläufer'
+        title = 'Tischband ' + phrase
+        sources = [dict(asin=asin, source_field='title', source_phrase='table runner', phrase='Tischband'),
+                   dict(asin=asin,source_field='reverse_asin',source_marketplace='US',
+                        source_phrase='valentine table runner', phrase=phrase)]
+        listing = dict(title=title,title_keywords=['Tischband',phrase],title_phrase_sources=sources,
+                       title_reference=f'Tischband ← {asin} 标题（table runner）；{phrase} ← {asin} 反查词（valentine table runner）')
+        audit = dict(source_asin=asin,source_marketplace='US',source_tool='sellersprite_reverse_asin',
+                     source_phrase='valentine table runner',phrase=phrase,decision='adopt',specificity='product_specific')
+        def check():
+            errors = []
+            v.validate_phrase_sources(errors,'DE','v1',listing,'title',[dict(asin=asin,title='table runner')],{},
+                                      strict=True,reverse_audits=[audit])
+            return errors
+        self.assertEqual(check(),[])
+        audit['source_marketplace']='FR'
+        self.assertTrue(check())
+
     def test_ai_localized_keywords_can_supply_incremental_terms(self):
         data = self.localized_search_package()
-        self.assertTrue(package_validator.validate(data, require_current_search_policy=True)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         data['listings'][0]['search_terms'] = 'dekoartikel schmuckanhänger festbedarf'
         self.assertTrue(any('omits audited incremental tokens: wintermotiv' in e
                             for e in package_validator.validate(data)['errors']))
@@ -1030,7 +1109,7 @@ class ListingTests(unittest.TestCase):
         data = self.audited_listing_package()
         data['search_term_policy_version'] = 2
         errors = package_validator.validate(data)['errors']
-        self.assertTrue(any('Delivery requires search_term_policy_version=4' in e for e in errors))
+        self.assertTrue(any('Delivery requires search_term_policy_version=5' in e for e in errors))
 
     def test_specific_source_supported_long_tail_does_not_need_majority_results(self):
         data = self.localized_search_package()
@@ -1038,7 +1117,7 @@ class ListingTests(unittest.TestCase):
         audit.update(relevance_basis='source_product_match', relevance_fact_ids=['F1'],
                      source_evidence='reference title and product material record',
                      search_intent='same_product', relevant_results=3, relevance_band='low')
-        self.assertTrue(package_validator.validate(data)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         audit['relevance_fact_ids'] = ['invented']
         self.assertTrue(any('applicable confirmed' in e for e in package_validator.validate(data)['errors']))
         audit['relevance_fact_ids'] = ['F1']
@@ -1046,7 +1125,7 @@ class ListingTests(unittest.TestCase):
         self.assertTrue(any('different-product search intent' in e for e in package_validator.validate(data)['errors']))
         audit.update(search_intent='not_measured', relevance_band='not_measured',
                      organic_results_checked=None, relevant_results=None)
-        self.assertTrue(package_validator.validate(data)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         audit['relevant_results'] = 20
         self.assertTrue(any('invented counts' in e for e in package_validator.validate(data)['errors']))
 
@@ -1054,9 +1133,9 @@ class ListingTests(unittest.TestCase):
         data = self.localized_search_package()
         audit = data['search_term_audits'][1]
         audit.update(relevant_results=1, relevance_band='low')
-        self.assertTrue(package_validator.validate(data)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         audit.update(organic_results_checked=3, relevant_results=1)
-        self.assertTrue(package_validator.validate(data)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         audit['search_intent'] = 'different_product'
         self.assertTrue(any('different-product search intent' in e
                             for e in package_validator.validate(data)['errors']))
@@ -1142,7 +1221,7 @@ class ListingTests(unittest.TestCase):
         self.assertIn('complete_localized_candidate_review', result['keyword_coverage'][0]['next_actions'])
 
     def test_short_keyword_field_can_pass_when_evidence_review_is_complete(self):
-        result = package_validator.validate(self.localized_search_package())
+        result = validate_legacy(self.localized_search_package())
         self.assertTrue(result['ready_for_delivery'])
         self.assertFalse(result['keyword_coverage'][0]['target_reached'])
         self.assertTrue(result['keyword_coverage'][0]['semantic_review_required'])
@@ -1209,12 +1288,12 @@ class ListingTests(unittest.TestCase):
         data = self.localized_search_package()
         audit = data['search_term_audits'][1]
         audit['specificity'] = 'related_broad'
-        self.assertTrue(package_validator.validate(data)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         audit.update(relevance_basis='source_product_match', relevance_fact_ids=['F1'],
                      source_evidence='Recorded reference title and product facts',
                      search_intent='not_measured', relevance_band='not_measured',
                      organic_results_checked=None, relevant_results=None)
-        self.assertTrue(package_validator.validate(data)['ready_for_delivery'])
+        self.assertTrue(validate_legacy(data)['ready_for_delivery'])
         del data['listings'][0]['search_term_expansion']
         errors = package_validator.validate(data)['errors']
         self.assertTrue(any('related_broad requires actual precise expansion' in e for e in errors))
