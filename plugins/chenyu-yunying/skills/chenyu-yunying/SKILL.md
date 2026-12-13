@@ -21,6 +21,8 @@ A+ 专用规则：仅需 A+ 时不强制采集竞品或填参考图，按 `cheny
 
 ## A+ 任务范围
 
+要求学习大卖、归纳图文共性或用畅销样本优化 A+ 时，先执行 [A+ 图文风格研究](../chenyu-aplus-fengge/SKILL.md)。研究包可复用，按独立商品和品牌覆盖排序，目标站点与外站分开。仅需研究时停在证据和可迁移建议。
+
 用户要求 A+ 时执行 [A+ 要求](../chenyu-aplusyaoqiu/SKILL.md)。只要普通作图要求时不自动追加 A+；只要 A+ 时不生成图册。两者都要时，共享事实和竞品研究包，交付 `产品内容＋作图要求＋A+要求` 的图片要求工作簿。A+ 使用独立模块、尺寸和目标站点语言，不继承下文普通图册的 默认 7 张或用户指定张数、末张四宫格、1:1 和默认英文规则。Listing 同时需要时仍默认独立交付。
 
 ## 共用输入
@@ -35,6 +37,7 @@ A+ 专用规则：仅需 A+ 时不强制采集竞品或填参考图，按 `cheny
 | 抓取、整理竞品 Listing、产品图册、A+ 和榜单候选 | [chenyu-jingpin](../chenyu-jingpin/SKILL.md)，只交付研究包，不生成自有文案或评论痛点分析 |
 | 参考商品撰写多站 Listing | [chenyu-listing](../chenyu-listing/SKILL.md)；从参考标题与同款反查提取独立搜索意图，逐项核对竞品卖点与本品差异。 |
 | 商品视频、分镜与成片复核 | [chenyu-shipinyaoqiu](../chenyu-shipinyaoqiu/SKILL.md) |
+| 大卖 A+ 图文研究、跨品牌共性、竞品对照优化 | [A+ 图文风格研究](../chenyu-aplus-fengge/SKILL.md)，制作时将已核验结果交给 A+ 要求 |
 | A+ 模块规划、A+ 作图单、A+ 要求 | [chenyu-aplusyaoqiu](../chenyu-aplusyaoqiu/SKILL.md) |
 | 作图要求和 A+ 要求都要 | 普通图册执行 `chenyu-zuotuyaoqiu`，A+ 执行 `chenyu-aplusyaoqiu`，同一事实页、独立工作表 |
 | 普通图册图片规划、作图单、交给美工的要求 | [chenyu-zuotuyaoqiu](../chenyu-zuotuyaoqiu/SKILL.md) |

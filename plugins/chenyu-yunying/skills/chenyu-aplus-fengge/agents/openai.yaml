@@ -1,0 +1,4 @@
+interface:
+  display_name: "晨玙 A+ 图文风格研究"
+  short_description: "对照畅销商品的 A+ 图文，按独立商品与品牌归纳共性并转为逐屏方案"
+  default_prompt: "用 $chenyu-aplus-fengge 研究目标站点同类畅销品，分开统计文字与图片共性，给出有样本依据的 A+ 方案。"

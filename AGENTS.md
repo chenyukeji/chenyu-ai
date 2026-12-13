@@ -11,6 +11,7 @@ This repository packages role-based Amazon workflows as portable plugins for com
 - Competitor Listing and image research belongs to `plugins/chenyu-yunying/skills/chenyu-jingpin`.
 - Listing writing belongs to `plugins/chenyu-yunying/skills/chenyu-listing`.
 - Image brief planning belongs to `plugins/chenyu-yunying/skills/chenyu-zuotuyaoqiu`.
+- Evidence-based A+ copy and image style analysis across sellers belongs to `plugins/chenyu-yunying/skills/chenyu-aplus-fengge`.
 - A+ module and image brief planning belongs to `plugins/chenyu-yunying/skills/chenyu-aplusyaoqiu`.
 - Product video briefs and reviews belong to `plugins/chenyu-yunying/skills/chenyu-shipinyaoqiu`.
 - Advertising skill chenyu-guanggao is planned, not implemented.
