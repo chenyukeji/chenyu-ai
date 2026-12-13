@@ -1,6 +1,6 @@
 ---
 name: chenyu-yunying
-description: 晨玙运营总入口。接收产品开发 Excel、产品素材和自然语言需求，协调生成产品开发文档、自有产品 Listing、作图要求、A+ 要求或商业发票，统一产品事实并核对交付一致性。适用于综合运营交付和不确定应选哪个专业 Skill 的请求；广告能力尚未实现。
+description: 晨玙运营总入口。接收产品开发 Excel、产品素材和自然语言需求，协调生成产品开发文档、自有产品 Listing、作图要求、A+ 要求、商品视频分镜或商业发票，统一产品事实并核对交付一致性。适用于综合运营交付和不确定应选哪个专业 Skill 的请求；广告能力尚未实现。
 ---
 
 # 晨玙运营
@@ -14,6 +14,10 @@ description: 晨玙运营总入口。接收产品开发 Excel、产品素材和�
 商业发票属于运营职责。收到已确认 Amazon 订单并要求发票时，直接执行 `chenyu-invoice`，生成按订单编号命名的 PDF；不使用 Listing / 作图要求 Excel 母版，不要求开发文档。网站提交发票时选择“商业发票”任务类型。
 
 A+ 专用规则：仅需 A+ 时不强制采集竞品或填参考图，按 `chenyu-aplusyaoqiu` 自主设计。同产品变体默认共用一套；正文按所选四套图片/图文结构，品牌头图可选，不默认添加节日装饰或强制整套同色。下文普通图册的参考覆盖、变体替换出图和默认英文要求不套用 A+；两者同时制作时各自遵守对应 Skill。
+
+## 商品视频
+
+商品视频策划、即梦提示词及成片验收执行 [商品视频要求](../chenyu-shipinyaoqiu/SKILL.md)。沿用产品事实，独立安排动作与验收。单独的视频任务不套用图册张数或 Listing 母版。网站从「视频创作」开始。
 
 ## A+ 任务范围
 
@@ -30,6 +34,7 @@ A+ 专用规则：仅需 A+ 时不强制采集竞品或填参考图，按 `cheny
 | 按已确认产品和调研资料生成产品开发文档 | 读取并执行开发插件 [chenyu-kaifawendang](../../../chenyu-kaifa/skills/chenyu-kaifawendang/SKILL.md)，复用其母版和校验脚本，每个产品独立交付 Excel |
 | 抓取、整理竞品 Listing、产品图册、A+ 和榜单候选 | [chenyu-jingpin](../chenyu-jingpin/SKILL.md)，只交付研究包，不生成自有文案或评论痛点分析 |
 | 参考商品撰写多站 Listing | [chenyu-listing](../chenyu-listing/SKILL.md)；从参考标题与同款反查提取独立搜索意图，逐项核对竞品卖点与本品差异。 |
+| 商品视频、分镜与成片复核 | [chenyu-shipinyaoqiu](../chenyu-shipinyaoqiu/SKILL.md) |
 | A+ 模块规划、A+ 作图单、A+ 要求 | [chenyu-aplusyaoqiu](../chenyu-aplusyaoqiu/SKILL.md) |
 | 作图要求和 A+ 要求都要 | 普通图册执行 `chenyu-zuotuyaoqiu`，A+ 执行 `chenyu-aplusyaoqiu`，同一事实页、独立工作表 |
 | 普通图册图片规划、作图单、交给美工的要求 | [chenyu-zuotuyaoqiu](../chenyu-zuotuyaoqiu/SKILL.md) |

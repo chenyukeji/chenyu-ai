@@ -16,6 +16,7 @@
 | `competitor-research` | 开发表解析结果、网页证据、竞品图片和 `competitor-research.json` |
 | `listing` | Listing 工作包、分析结果、Excel 或其他最终 Listing 文件 |
 | `image-brief` | 普通作图要求，或图册＋A+ 的工作包、Excel 和相关交接文件 |
+| `video-brief` | 商品视频分镜、制作要求、提示词和验收记录 |
 | `aplus-brief` | 单独 A+ 模块规划、逐图要求工作包及 Excel |
 | `combined-delivery` | 仅在用户明确要求把 Listing 与作图要求合并成一个最终文件时使用；两个成果同时生成但分别交付时不用此目录 |
 

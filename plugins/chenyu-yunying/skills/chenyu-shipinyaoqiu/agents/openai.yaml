@@ -1,0 +1,4 @@
+interface:
+  display_name: "晨玙商品视频要求"
+  short_description: "按买家问题规划商品分镜、实拍与即梦提示词，核对成片和投放要求"
+  default_prompt: "使用 $chenyu-shipinyaoqiu 根据现有产品图和 Listing 设计商品视频，交付逐镜要求与验收表。"
