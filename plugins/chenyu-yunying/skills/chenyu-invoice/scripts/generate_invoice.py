@@ -20,6 +20,7 @@ CENT = Decimal('0.01')
 DESTINATION_VAT_RATES = {code: Decimal(rate) for code, rate in {
     'UK': '0.20', 'DE': '0.19', 'FR': '0.20', 'IT': '0.22', 'ES': '0.21',
     'NL': '0.21', 'PL': '0.23', 'CZ': '0.21', 'AT': '0.20', 'BE': '0.21', 'PT': '0.23', 'LV': '0.21',
+    'LU': '0.17',
 }.items()}
 SALES_CHANNEL_SITES = {
     'amazon.co.uk': 'UK', 'amazon.de': 'DE', 'amazon.fr': 'FR',
@@ -34,6 +35,7 @@ COUNTRY_NAMES = {
     'PL': ('Poland', 'Polska', '波兰'), 'CZ': ('Czechia', 'Czech Republic', '捷克'),
     'AT': ('Austria', 'Österreich', '奥地利'), 'BE': ('Belgium', 'Belgique', 'België', '比利时'),
     'PT': ('Portugal', '葡萄牙'), 'LV': ('Latvia', 'Latvija', '拉脱维亚'),
+    'LU': ('Luxembourg', 'Luxemburg', 'Lëtzebuerg', '卢森堡'),
 }
 COUNTRY_CODES = {alias.casefold(): code for code, names in COUNTRY_NAMES.items() for alias in (code, *names)}
 PT_REGIONS = {
@@ -357,6 +359,8 @@ def normalize(data, seller=None, invoice_date=None, template=None):
     # Prefer a confirmed order total; otherwise calculate on the confirmed goods subtotal.
     site = resolve_marketplace(d)
     destination, region, rate = resolve_destination_vat(shipping_destination)
+    if destination == 'LU' and parsed_purchase < date(2024, 1, 1):
+        raise ValueError('Confirm historical Luxembourg VAT before 2024; do not apply the current rate')
     if tax.get('rate') not in (None, ''):
         try:
             supplied_rate = Decimal(str(tax['rate']))
@@ -742,6 +746,8 @@ def invoice_pdf(d,output):
         country_labels={'法国':'France','比利时':'Belgium','德国':'Germany',
                         '意大利':'Italy','西班牙':'Spain','英国':'United Kingdom','波兰':'Poland','葡萄牙':'Portugal','拉脱维亚':'Latvia'}
         country=country_labels.get(country,country)
+        if COUNTRY_CODES.get(country.casefold()) == 'LU':
+            country = COUNTRY_NAMES['LU'][0]
         if not country:
             raise ValueError('buyer.country is required; cannot assume France')
         if country.casefold() != profile.get('printed_country', '').casefold():

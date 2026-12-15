@@ -977,6 +977,36 @@ Profil vendeur Amazon.fr : Renhaoyuan'''
             finally:
                 mod.TEMPLATE=original
 
+    def test_luxembourg_shipping_on_french_marketplace(self):
+        data = deepcopy(SAMPLE)
+        data.update(sales_channel='Amazon.fr', purchase_date='2024-01-01',
+                    shipping_fee='0.54', shipping_discount='0.54', order_total='119.90')
+        data['items'][0].update(quantity=10, unit_price='11.99', line_total='119.90')
+        for country in ('LU', 'Luxembourg', 'Luxemburg', 'Lëtzebuerg', '卢森堡'):
+            with self.subTest(country=country):
+                data['buyer']['country'] = country
+                n = mod.normalize(data)
+                self.assertEqual(n['marketplace_code'], 'FR')
+                self.assertEqual(n['tax']['destination_country'], 'LU')
+                self.assertEqual(n['tax']['rate'], '0.17')
+                self.assertEqual(n['tax']['amount'], Decimal('17.42'))
+                self.assertEqual(n['net_amount'], Decimal('102.48'))
+                text = self.render_text(data)[0]
+                for value in ('Luxembourg', 'VAT (17%):', '€ 119,90', '€ 102,48', '€ 17,42'):
+                    self.assertIn(value, text)
+                self.assertNotIn('VAT (20%):', text)
+
+    def test_luxembourg_conflicting_rate_and_historical_order(self):
+        data = deepcopy(SAMPLE)
+        data['buyer']['country'] = 'Luxembourg'
+        data.update(purchase_date='2026-01-01', tax={'rate': '0.20'})
+        with self.assertRaisesRegex(ValueError, 'LU destination rate'):
+            mod.normalize(data)
+        data.pop('tax')
+        data['purchase_date'] = '2023-12-31'
+        with self.assertRaisesRegex(ValueError, 'historical Luxembourg VAT'):
+            mod.normalize(data)
+
     def test_spanish_marketplace_portuguese_shipping_with_spanish_billing(self):
         data = deepcopy(SAMPLE)
         data['sales_channel'] = 'Amazon.es'
