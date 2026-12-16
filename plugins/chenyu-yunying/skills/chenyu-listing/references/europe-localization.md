@@ -1,6 +1,6 @@
 # 欧洲站本地化
 
-默认综合交付使用 DE、FR、IT、ES 四站；英国站和波兰站按需加入。选择波兰店铺时交付 PL Listing。
+默认综合交付使用 DE、FR、IT、ES 四站；其他站点按需加入。网站单站任务只交付指定站点，工作表名采用站点代码加 Listing。
 
 | 站点 | 语言 | 特征 | 参数 | 使用/保养 | 包装 | 注意事项 |
 |---|---|---|---|---|---|---|
@@ -10,6 +10,15 @@
 | ES | 西班牙语（西班牙） | Características | Especificaciones del producto | Uso / Cuidado | Contenido del paquete | Avisos |
 | PL | 波兰语 | Cechy | Szczegóły produktu | Użytkowanie / Pielęgnacja | Zawartość opakowania | Uwagi |
 | UK | 英式英语 | Features | Product specifications | Use / Care | Package contents | Notes |
+| NL | 荷兰语 nl-NL | Kenmerken | Productspecificaties | Gebruik / Onderhoud | Inhoud van de verpakking | Opmerkingen |
+| SE | 瑞典语 sv-SE | Egenskaper | Produktspecifikationer | Användning / Skötsel | Förpackningens innehåll | Observera |
+| BE | 法语 fr-BE 或荷兰语 nl-BE | 按 FR 或 NL | 同左 | 同左 | 同左 | 同左 |
+| IE | 英语 en-IE | Features | Product specifications | Use / Care | Package contents | Notes |
+| US、AU | en-US、en-AU | Features | Product specifications | Use / Care | Package contents | Notes |
+| CA | 英语 en-CA 或法语 fr-CA | 按 UK 或 FR | 同左 | 同左 | 同左 | 同左 |
+| JP | 日语 ja-JP | 特長 | 製品仕様 | 使用方法 / お手入れ | パッケージ内容 | 注意事項 |
+
+优先核对类目商品标题的 language_tag 和用户指定语言。BE 无指定时用 fr-BE，CA 无指定时用 en-CA。BE 使用 Amazon.com.be，IE 使用 Amazon.ie。相同语言只共享章节名称和语言规则，搜索意图、原始竞品与反查证据均保留真实来源站点。不得把英国数据当作爱尔兰数据，或把法国数据当作比利时数据。工具未覆盖本站时按真实缺口处理，不得虚构反查量。荷兰语和瑞典语注意复合词与名词单复数，英语按销售地核对拼写、常用量词和计量单位，日语核对助数词和自然词序。
 
 按目标站正常书写标题、亮点和五点小标题：德语名词及专名大写、句中连词和普通形容词按语法小写；法、意、西、波及英国站采用当地自然标题、屈折、语序和习惯搭配。保留品牌、型号、缩写、重音、连字符及计量单位。
 

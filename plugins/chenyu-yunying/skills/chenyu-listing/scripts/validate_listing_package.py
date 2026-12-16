@@ -13,6 +13,9 @@ MARKETS = {
     'ES': ('es-ES', ('Características', 'Especificaciones del producto', 'Contenido del paquete')),
     'PL': ('pl-PL', ('Cechy', 'Szczegóły produktu', 'Zawartość opakowania')),
     'UK': ('en-GB', ('Features', 'Product specifications', 'Package contents')),
+    'NL': ('nl-NL', ('Kenmerken', 'Productspecificaties', 'Inhoud van de verpakking')),
+    'SE': ('sv-SE', ('Egenskaper', 'Produktspecifikationer', 'Förpackningens innehåll')),
+    'JP': ('ja-JP', ('特長', '製品仕様', 'パッケージ内容')),
 }
 ASIN = re.compile(r'\bB0[A-Z0-9]{8}\b', re.I)
 NUMBERED_BULLET_SOURCE = re.compile(r'\b(B0[A-Z0-9]{8})\s*第\s*([1-9][0-9]?)\s*点', re.I)
@@ -243,6 +246,42 @@ INTERNAL_PROCESS_PATTERNS = {
                    r'internal review)\b', re.I),
     ),
 }
+NOTICE_HEADINGS.update(NL='Opmerkingen', SE='Observera', JP='注意事項')
+USE_CARE_HEADINGS.update(NL=('Gebruik','Onderhoud'), SE=('Användning','Skötsel'), JP=('使用方法','お手入れ'))
+SEARCH_TERMS_STOP_WORDS.update(
+    NL={'de','het','een','en','of','van','voor','met','in','op','aan','te'},
+    SE={'en','ett','och','eller','för','med','till','i','på','av'},
+    JP={'の','と','に','は','で','を','が','も','や'},
+)
+for market, phrases in {
+    'NL': ('de koper kan zien', 'een samenhangend geheel', 'op de voorgrond van de foto',
+           'decoraties op de foto zijn niet inbegrepen', 'volgens de productdocumentatie|interne controle'),
+    'SE': ('köparen kan se', 'en enhetlig helhet', 'i förgrunden på bilden',
+           'dekorationerna på bilden ingår inte', 'enligt produktdokumentationen|intern granskning'),
+    'JP': ('購入者が確認できます', '統一感のある仕上がり', '写真の前景',
+           '撮影用の小物は含まれません', '開発資料によると|社内確認'),
+}.items():
+    for patterns, phrase in zip((BUYER_META_PATTERNS, GENERIC_COHERENCE_PATTERNS,
+                                 IMAGE_BRIEF_LEAK_PATTERNS, BLANKET_PROP_DISCLAIMER_PATTERNS,
+                                 INTERNAL_PROCESS_PATTERNS), phrases, strict=True):
+        patterns[market] = (re.compile(phrase, re.I),)
+
+# Share language rules only. Research and keyword audit keys always retain the selling market.
+LOCALES = {'BE': {'fr-BE':'FR', 'nl-BE':'NL'}, 'IE': {'en-IE':'UK'},
+           'US': {'en-US':'UK'}, 'CA': {'en-CA':'UK', 'fr-CA':'FR'}, 'AU': {'en-AU':'UK'}}
+for market, locales in LOCALES.items():
+    default = next(iter(locales))
+    MARKETS[market] = (default, MARKETS[locales[default]][1])
+
+
+def language_rules(listing):
+    market = listing.get('marketplace')
+    if market not in LOCALES:
+        return market
+    locales = LOCALES[market]
+    return locales.get(listing.get('language'), next(iter(locales.values())))
+
+
 CHINESE_INTERNAL_PROCESS_PATTERNS = (
     re.compile(r'(?:已确认|待确认|未确认|未经确认)(?:的)?(?:套装|内容|组成|材质|数据|信息)?'),
     re.compile(r'(?:资料显示|根据.{0,12}资料|包装(?:资料|记录|数据)(?:记录|显示)?)'),
@@ -326,33 +365,33 @@ def normalized_sentences(text):
     return sentences
 
 
-def validate_buyer_copy(errors, market, variant_id, labeled_texts):
+def validate_buyer_copy(errors, market, variant_id, labeled_texts, *, profile=None):
     """Reject seller-facing narration, generic filler, disclaimers, and repeated sentences."""
     seen_sentences = {}
     for label, value in labeled_texts:
         text = str(value)
-        for pattern in BUYER_META_PATTERNS.get(market, ()):
+        for pattern in BUYER_META_PATTERNS.get(profile or market, ()):
             if pattern.search(text):
                 errors.append(
                     f'{market}/{variant_id} {label} contains seller-facing explanation '
                     'instead of buyer-useful product copy'
                 )
                 break
-        for pattern in GENERIC_COHERENCE_PATTERNS.get(market, ()):
+        for pattern in GENERIC_COHERENCE_PATTERNS.get(profile or market, ()):
             if pattern.search(text):
                 errors.append(
                     f'{market}/{variant_id} {label} contains generic coordination filler; '
                     'replace it with a concrete product fact, action, placement, or result'
                 )
                 break
-        for pattern in IMAGE_BRIEF_LEAK_PATTERNS.get(market, ()):
+        for pattern in IMAGE_BRIEF_LEAK_PATTERNS.get(profile or market, ()):
             if pattern.search(text):
                 errors.append(
                     f'{market}/{variant_id} {label} contains image-brief or composition '
                     'language; replace it with product facts, real use, fit, or buyer benefit'
                 )
                 break
-        for pattern in BLANKET_PROP_DISCLAIMER_PATTERNS.get(market, ()):
+        for pattern in BLANKET_PROP_DISCLAIMER_PATTERNS.get(profile or market, ()):
             if pattern.search(text):
                 errors.append(
                     f'{market}/{variant_id} {label} contains a blanket prop disclaimer; '
@@ -360,7 +399,7 @@ def validate_buyer_copy(errors, market, variant_id, labeled_texts):
                     'evidence-backed notice is required'
                 )
                 break
-        for pattern in INTERNAL_PROCESS_PATTERNS.get(market, ()):
+        for pattern in INTERNAL_PROCESS_PATTERNS.get(profile or market, ()):
             if pattern.search(text):
                 errors.append(
                     f'{market}/{variant_id} {label} contains internal confirmation, '
@@ -824,10 +863,10 @@ def validate_numbered_bullet_references(errors, market, variant_id, listing, com
                 errors.append(f'{market}/{variant_id} bullet {index} cites missing competitor point: {asin.upper()} 第{number}点')
 
 
-def validate_search_localization(errors, audit, *, source_supported=False):
+def validate_search_localization(errors, audit, *, source_supported=False, profile=None):
     """Check the source-to-local-query record, not the translation's semantics."""
     label = f"search term audit {audit.get('marketplace')}/{audit.get('variant_id')}"
-    target = MARKETS.get(audit.get('marketplace'), ('', ()))[0].split('-')[0]
+    target = MARKETS.get(profile or audit.get('marketplace'), ('', ()))[0].split('-')[0]
     source_phrase = audit.get('source_phrase')
     source_language = audit.get('source_language')
     if not isinstance(audit.get('phrase'), str) or not audit['phrase'].strip():
@@ -890,7 +929,7 @@ def keyword_coverage(data):
         fields = listing_front_end_fields(listing)
         field_tokens = {key: set(words(value)) for key, value in fields.items()}
         front = set().union(*field_tokens.values())
-        stops = SEARCH_TERMS_STOP_WORDS.get(market, set())
+        stops = SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
         text = str(listing.get('search_terms', '')).strip()
         backend = set(words(text))
         audits = [a for a in data.get('search_term_audits', [])
@@ -1045,7 +1084,7 @@ def validate_broad_fallback(listing, audits, errors):
         return
     precise = [a for a in audits if a.get('specificity') == 'product_specific']
     front = set(words(' '.join(listing_front_end_fields(listing).values())))
-    covered = front | SEARCH_TERMS_STOP_WORDS.get(listing.get('marketplace'), set())
+    covered = front | SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
     precise_tokens = {t for a in precise if a.get('decision') == 'adopt' for t in words(a.get('phrase', ''))} - covered
     precise_text = ' '.join(sorted(precise_tokens))
     if len(precise_text.encode('utf-8')) >= SEARCH_TERMS_TARGET_BYTES:
@@ -1093,7 +1132,7 @@ def validate_search_coverage(data, errors):
         audits = [a for a in data.get('search_term_audits', [])
                   if a.get('marketplace') == market and a.get('variant_id') == variant]
         if data.get('search_term_policy_version') == 5:
-            front = set(words(' '.join(listing_front_end_fields(listing).values()))) | SEARCH_TERMS_STOP_WORDS.get(market, set())
+            front = set(words(' '.join(listing_front_end_fields(listing).values()))) | SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
             for a in audits:
                 if a.get('exclusion_reason') == 'fallback_not_needed':
                     errors.append(f'{label} specify why the candidate has weak intent or lacks incremental value')
@@ -1122,7 +1161,7 @@ def validate_search_coverage(data, errors):
             if (isinstance(query, dict) and query.get('marketplace') == market
                     and tuple(words(query.get('query', ''))) not in queried):
                 errors.append(f'{label} saved search query has no decision: {query.get("query", "")}')
-        previous = set(words(listing.get('previous_search_terms', ''))) - SEARCH_TERMS_STOP_WORDS.get(market, set())
+        previous = set(words(listing.get('previous_search_terms', ''))) - SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
         front = ' '.join(listing_front_end_fields(listing).values())
         removed = previous - set(words(listing.get('search_terms', ''))) - set(words(front))
         previous_exclusions = listing.get('previous_term_exclusions', [])
@@ -1214,13 +1253,14 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             if fact.get('status') != 'confirmed':
                 errors.append(f'fact {fact_id} same-product evidence must be confirmed')
 
+    profiles = {(row.get('marketplace'), row.get('variant_id')): language_rules(row) for row in listings}
     audits_by_key = {}
     for audit in search_term_audits:
         key = (audit.get('marketplace'), audit.get('variant_id'))
         audits_by_key.setdefault(key, []).append(audit)
         source_supported = search_policy in (4, 5) and audit.get('relevance_basis') == 'source_product_match'
         if search_policy in (3, 4, 5):
-            validate_search_localization(errors, audit, source_supported=source_supported)
+            validate_search_localization(errors, audit, source_supported=source_supported, profile=profiles.get(key))
         source_asin = str(audit.get('source_asin', '')).strip()
         if not ASIN.fullmatch(source_asin):
             errors.append(f'search term audit {key[0]}/{key[1]} requires a valid source_asin')
@@ -1343,9 +1383,14 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
         if key not in expected:
             errors.append(f'unexpected listing for {market}/{variant_id}')
             continue
-        language, headings = MARKETS[market]
-        if listing.get('language') != language:
-            errors.append(f'{market}/{variant_id} language must be {language}')
+        if market not in MARKETS:
+            continue
+        profile = language_rules(listing)
+        language = MARKETS[market][0]
+        headings = MARKETS[profile][1]
+        allowed = LOCALES.get(market, (language,))
+        if listing.get('language') not in allowed:
+            errors.append(f"{market}/{variant_id} language must be {' or '.join(allowed)}")
         title = str(listing.get('title', '')).strip()
         if not title:
             errors.append(f'{market}/{variant_id} title is empty')
@@ -1394,7 +1439,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
         repeated_title_tokens = sorted({
             token for token in title_tokens
             if title_tokens.count(token) > 2
-            and token not in SEARCH_TERMS_STOP_WORDS.get(market, set())
+            and token not in SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
         })
         if repeated_title_tokens:
             errors.append(
@@ -1423,7 +1468,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                 )
         validate_buyer_copy(
             errors, market, variant_id,
-            [('title', title), ('item_highlights', item_highlights)],
+            [('title', title), ('item_highlights', item_highlights)], profile=profile,
         )
         if competitors:
             title_reference = str(listing.get('title_reference', '')).strip()
@@ -1539,7 +1584,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                 validate_numbered_bullet_references(
                     errors, market, variant_id, listing, competitors
                 )
-            validate_buyer_copy(errors, market, variant_id, buyer_bullet_texts)
+            validate_buyer_copy(errors, market, variant_id, buyer_bullet_texts, profile=profile)
         title_keywords = listing.get('title_keywords', [])
         if not isinstance(title_keywords, list):
             title_keywords = []
@@ -1689,7 +1734,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             )
         description_text = visible_html(description)
         validate_buyer_copy(
-            errors, market, variant_id, [('description', description_text)]
+            errors, market, variant_id, [('description', description_text)], profile=profile
         )
         validate_chinese_translations(
             errors, market, variant_id, listing.get('translations'), description, empty_search=quality and not str(listing.get('search_terms', '')).strip()
@@ -1738,7 +1783,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
             if not package:
                 errors.append(f'{market}/{variant_id} package contents block is empty')
             use_care_positions = []
-            for heading in USE_CARE_HEADINGS[market]:
+            for heading in USE_CARE_HEADINGS[profile]:
                 match = re.search(
                     r'(?mi)^\s*' + re.escape(heading) + r'\s*:', description_text
                 )
@@ -1752,7 +1797,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     'details and precede package contents'
                 )
             notice_match = re.search(
-                r'(?mi)^\s*' + re.escape(NOTICE_HEADINGS[market]) + r'\s*:',
+                r'(?mi)^\s*' + re.escape(NOTICE_HEADINGS[profile]) + r'\s*:',
                 description_text,
             )
             if notice_match and notice_match.start() <= positions[2]:
@@ -1835,7 +1880,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                 errors.append(
                     f'{market}/{variant_id} search_terms repeats tokens: {", ".join(duplicates)}'
                 )
-            stop_words = sorted(set(terms) & SEARCH_TERMS_STOP_WORDS.get(market, set()))
+            stop_words = sorted(set(terms) & SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set()))
             if stop_words:
                 errors.append(
                     f'{market}/{variant_id} search_terms contains stop words: '
@@ -1909,7 +1954,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                         for audit in audits:
                             phrase_tokens = set(words(audit.get('phrase', '')))
                             incremental = (phrase_tokens - front_end_words
-                                           - SEARCH_TERMS_STOP_WORDS.get(market, set()))
+                                           - SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set()))
                             if (audit.get('decision') == 'exclude'
                                     and audit.get('exclusion_reason') == 'front_end_covered'
                                     and incremental):
@@ -1961,7 +2006,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                         adopted_tokens
                         - front_end_words
                         - set(terms)
-                        - SEARCH_TERMS_STOP_WORDS.get(market, set())
+                        - SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
                     )
                     if unused_adopted:
                         errors.append(
@@ -1976,7 +2021,7 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                             extra = sorted(
                                 set(words(audit.get('phrase', '')))
                                 - front_end_words - set(terms)
-                                - SEARCH_TERMS_STOP_WORDS.get(market, set())
+                                - SEARCH_TERMS_STOP_WORDS.get(language_rules(listing), set())
                             )
                             if extra and len((search_terms + ' ' + ' '.join(extra)).encode('utf-8')) <= SEARCH_TERMS_MAX_BYTES:
                                 errors.append(

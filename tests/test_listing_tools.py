@@ -32,6 +32,32 @@ def validate_legacy(data):
 
 
 class ListingTests(unittest.TestCase):
+    def test_site_specific_languages_and_description_headings(self):
+        inventory = module('collect_search_query_inventory')
+        crawler = module('fetch_competitor_listings', BASE / 'chenyu-jingpin/scripts')
+        for market, language, profile in [
+            ('NL', 'nl-NL', 'NL'), ('SE', 'sv-SE', 'SE'), ('JP', 'ja-JP', 'JP'),
+            ('BE', 'fr-BE', 'FR'), ('BE', 'nl-BE', 'NL'), ('IE', 'en-IE', 'UK'),
+            ('CA', 'fr-CA', 'FR'), ('CA', 'en-CA', 'UK'), ('US', 'en-US', 'UK'),
+            ('AU', 'en-AU', 'UK'),
+        ]:
+            with self.subTest(market=market, language=language):
+                domain = next(host for host, code in inventory.DOMAINS.items() if code == market)
+                self.assertEqual(crawler.MARKETS[domain.removeprefix('www.')], market)
+                data = self.listing_package()
+                data['targets'] = [market]
+                for row in data['keywords'] + data['mappings'] + data['listings']:
+                    row['marketplace'] = market
+                listing = data['listings'][0]
+                listing['language'] = language
+                self.assertEqual(package_validator.language_rules(listing), profile)
+                for source, target in zip(package_validator.MARKETS['DE'][1], package_validator.MARKETS[profile][1]):
+                    listing['description'] = listing['description'].replace(source, target)
+                errors = validate_legacy(data)['errors']
+                self.assertFalse(any('unsupported target' in e or 'language must' in e or 'description headings' in e for e in errors), errors)
+                listing['language'] = 'de-DE'
+                self.assertTrue(any('language must be' in e for e in validate_legacy(data)['errors']))
+
     def test_polish_locale_and_description_headings(self):
         data = self.listing_package()
         data['targets'] = ['PL']

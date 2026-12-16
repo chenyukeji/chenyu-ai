@@ -20,6 +20,8 @@ MARKETS = {'amazon.de': 'DE', 'amazon.fr': 'FR', 'amazon.it': 'IT',
            'amazon.pl': 'PL', 'amazon.es': 'ES', 'amazon.co.uk': 'UK', 'amazon.com': 'US'}
 LANGUAGES = {'DE': 'de-DE', 'FR': 'fr-FR', 'IT': 'it-IT', 'ES': 'es-ES',
              'PL': 'pl-PL', 'UK': 'en-GB', 'US': 'en-US'}
+MARKETS.update({'amazon.nl': 'NL', 'amazon.com.be': 'BE', 'amazon.ie': 'IE', 'amazon.se': 'SE', 'amazon.ca': 'CA', 'amazon.com.au': 'AU', 'amazon.co.jp': 'JP'})
+LANGUAGES.update({'NL': 'nl-NL', 'BE': 'fr-BE', 'IE': 'en-IE', 'SE': 'sv-SE', 'CA': 'en-CA', 'AU': 'en-AU', 'JP': 'ja-JP'})
 ASIN_PATH = re.compile(r'/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?]|$)', re.I)
 MAX_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
