@@ -269,7 +269,7 @@ def validate_gallery_focus(task, products, own_images, edit_quote, errors):
         errors.append(f'{path}.dimension_arrows must bind each label to its endpoints and placement in the same instruction')
 
 
-def validate_visual_contract(image_brief, errors):
+def validate_visual_contract(image_brief, errors, *, edit_sheet=False):
     """Validate product identity, task planning and all reference inventories."""
     if not isinstance(image_brief, dict):
         errors.append('$ image brief must be an object')
@@ -410,7 +410,7 @@ def validate_visual_contract(image_brief, errors):
             final = product_tasks[-1] if product_tasks else {}
             if final:
                 final_scene_tasks.add(final['id'])
-            if final.get('type') != 'four_grid' and not explicit_final_scene(final, image_brief):
+            if not edit_sheet and final.get('type') != 'four_grid' and not explicit_final_scene(final, image_brief):
                 errors.append(f'$.image_tasks for product {product_id} must end with a four_grid scene image')
         seen_information = set()
         seen_questions = set()
@@ -917,11 +917,11 @@ def validate_output_groups(image_brief, errors):
             errors.append(f'{path}.output_groups must cover each product exactly once')
 
 
-def validate(image_brief):
+def validate(image_brief, *, edit_sheet=False):
     errors, warnings = [], []
     image_strings = list(walk_strings(image_brief))
 
-    validate_visual_contract(image_brief, errors)
+    validate_visual_contract(image_brief, errors, edit_sheet=edit_sheet)
     validate_output_groups(image_brief, errors)
 
     for path, value in image_strings:
@@ -953,11 +953,14 @@ def main():
     args = parser.parse_args()
 
     image_brief = json.loads(args.image_brief_package.read_text(encoding='utf-8'))
-    result = validate(image_brief)
+    from uploaded_edits import uploaded_edits
+    edit_sheet = not args.research and not args.inputs and uploaded_edits(args.image_brief_package, image_brief)
+    result = validate(image_brief, edit_sheet=edit_sheet)
     if image_brief.get('schema_version') != 4 and not args.allow_legacy:
         result['errors'].append('New image briefs require schema_version=4; use --allow-legacy for historical review')
     from gallery_review import gallery_errors
-    result['errors'].extend(gallery_errors(args.image_brief_package, image_brief, args.research, args.inputs, uploaded_final_scene))
+    if not edit_sheet:
+        result['errors'].extend(gallery_errors(args.image_brief_package, image_brief, args.research, args.inputs, uploaded_final_scene))
     result['ready_for_delivery'] = not result['errors']
     payload = json.dumps(result, ensure_ascii=False, indent=2)
     if args.output:
