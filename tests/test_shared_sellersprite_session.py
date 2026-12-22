@@ -502,3 +502,35 @@ def test_real_browser_oversized_cache_reclaims_and_restores_login(store, monkeyp
         assert any(cookie['name'] == 'shared-test' and cookie['value'] == 'retained'
                    for cookie in second.cookies())
         second.close()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Linux execution node')
+def test_operation_fifo_and_abandoned_ticket(store):
+    import time
+    store.acquire_operation(0)
+    order = []
+    queue = store.root/'queue'
+    (queue/'000.ticket').touch()
+    def wait(n):
+        worker = ss.SessionStore()
+        worker.acquire_operation(5)
+        try:
+            order.append(n)
+        finally:
+            worker.release_operation()
+    threads = [threading.Thread(target=wait,args=(n,)) for n in range(4)]
+    try:
+        for i, t in enumerate(threads):
+            t.start()
+            for _ in range(100):
+                if len(list(queue.glob('*.ticket'))) == i+1 and not (queue/'000.ticket').exists():
+                    break
+                time.sleep(.01)
+            else:
+                pytest.fail('waiter did not register')
+    finally:
+        store.release_operation()
+    for t in threads:
+        t.join(6)
+    assert order == list(range(4))
+    assert not list(queue.iterdir())

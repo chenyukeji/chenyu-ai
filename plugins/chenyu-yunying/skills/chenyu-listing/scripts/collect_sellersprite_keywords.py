@@ -5,7 +5,9 @@ evidence, never account details or browser cookies.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack, nullcontext
 import argparse
+import time
 import json
 import os
 import re
@@ -17,7 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 # Also support importlib-based callers without an installed Python package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sellersprite_session import (launch_context, ensure_login, auth_state,
-                                 assert_access, private_write, SessionError)
+                                 assert_access, private_write, SessionError, SessionStore)
+from sellersprite_query_cache import QueryCache, scope, TTL
 
 MARKET_IDS = {"US": 1, "UK": 3, "DE": 4, "FR": 5, "IT": 35691, "ES": 44551}
 ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
@@ -183,47 +186,125 @@ def collect(page, market: str, asin: str, *, seasonal_months=(), period_attempts
     raise SessionError("sellersprite_query_no_verified_rows")
 
 
-def collect_requests(requests, output, open_runtime, username, password, *, seasonal_months=None):
+def reusable(query, key, months):
+    """A cache hit has to satisfy the browser contract, including the exact fallback chain."""
+    try:
+        if (not isinstance(query, dict) or (query['marketplace'], query['asin']) != key
+                or query['source_tool'] != 'sellersprite_reverse_asin'
+                or not result_matches(query['source_url'], *key)
+                or set(parse_qs(urlsplit(query['source_url']).query)) - {'q', 'marketId', 'date', 'month'}
+                or urlsplit(query['source_url']).fragment):
+            return False
+        stamp = datetime.fromisoformat(query['retrieved_at'])
+        if stamp.tzinfo is None or not 0 <= time.time()-stamp.timestamp() < TTL:
+            return False
+        attempts = query.get('period_attempts', [])
+        if months:
+            if not isinstance(attempts, list) or not 1 <= len(attempts) <= len(months)+1:
+                return False
+            for i, attempt in enumerate(attempts):
+                if not period_pattern(months[i-1] if i else None).fullmatch(attempt['period']):
+                    return False
+                if i+1 < len(attempts) and attempt['status'] not in ('empty', 'unavailable'):
+                    return False
+            if attempts[-1] != {'period': query['period'], 'status': 'verified'}:
+                return False
+        elif attempts or not RECENT_PERIOD.fullmatch(query['period']):
+            return False
+        rows, words = query['rows'], set()
+        if not isinstance(rows, list) or not 0 < len(rows) <= 10000:
+            return False
+        for row in rows:
+            word = row['keyword'].strip().casefold()
+            kinds = row['traffic_types']
+            if (not word or word in words or not isinstance(kinds, list)
+                    or any(not isinstance(t, str) or not t.strip() for t in kinds)
+                    or row['natural'] is not ('自然搜索词' in kinds)):
+                return False
+            words.add(word)
+        return True
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
+        return False
+
+
+def collect_requests(requests, output, open_runtime, username, password, *, seasonal_months=None,
+                     verified_after=None):
     results, failures = [], []
-    pending = [{'marketplace': market, 'asin': asin, 'status': 'not_run'} for market, asin in requests]
+    requests = list(dict.fromkeys(requests))
+    pending = [{'marketplace': market, 'asin': asin, 'status': 'not_run'}
+               for market, asin in requests]
+    namespace = scope()
+    store = SessionStore(username) if namespace else None
+    # Limit inline waits for web batches that can be completed by the dispatcher.
+    resumable = namespace and len(requests) <= 8 and output.name == 'sellersprite-keywords.json'
+    budget = 0 if verified_after is not None else (120 if resumable else 1200)
+    plan = [{'marketplace': m, 'asin': a, 'months': list((seasonal_months or {}).get((m,a), ()))}
+            for m, a in requests]
 
     def checkpoint():
-        private_write(output, {'queries': results, 'failures': failures, 'pending': pending})
+        data = {'queries': results, 'failures': failures, 'pending': pending}
+        if namespace:
+            data['query_plan'] = plan
+        private_write(output, data)
 
     checkpoint()
-    context = None
-    try:
-        with open_runtime() as runtime:
-            try:
-                context, page, _ = launch_context(runtime, {'headless': True})
-                login(page, username, password)
-                while pending:
-                    item = pending[0]
-                    key = (item['marketplace'], item['asin'])
-                    months = (seasonal_months or {}).get(key)
-                    attempts = []
-                    try:
-                        options = {"seasonal_months": months, "period_attempts": attempts} if months else {}
-                        results.append(collect(page, *key, **options))
-                    except Exception as exc:
-                        reason = str(exc) if isinstance(exc, SessionError) else 'sellersprite_query_failed'
-                        failure = {**item, 'status': 'failed', 'reason': reason}
-                        if attempts:
-                            failure['period_attempts'] = attempts
-                        failures.append(failure)
+    context = runtime = None
+    with ExitStack() as stack:
+        try:
+            while pending:
+                item = pending[0]
+                key = (item['marketplace'], item['asin'])
+                months = (seasonal_months or {}).get(key) or ()
+                attempts = []
+                querying = False
+                cache = QueryCache(store, namespace, key, months) if namespace else None
+                deadline = time.monotonic() + budget
+                try:
+                    with cache.turn(budget) if cache else nullcontext():
+                        query = cache.get(verified_after or 0) if cache else None
+                        hit = reusable(query, key, months)
+                        if not hit or (verified_after is not None and not results):
+                            if runtime is None:
+                                runtime = stack.enter_context(open_runtime())
+                            if context is None:
+                                remaining = max(0, deadline - time.monotonic())
+                                context, page, _ = launch_context(runtime, {'headless': True,
+                                                                           'session_wait_seconds': remaining})
+                                if verified_after is None:
+                                    login(page, username, password)
+                                else:
+                                    access = ensure_login(page, username, '', BASE_URL, check_only=True)
+                                    if access.get('login_status') != 'verified' or not access.get('session_reused'):
+                                        raise SessionError('sellersprite_login_unverified')
+                        if not hit:
+                            querying = True
+                            options = {"seasonal_months": months, "period_attempts": attempts} if months else {}
+                            query = collect(page, *key, **options)
+                        if cache:
+                            store._check_operation()
+                            if not hit and reusable(query, key, months):
+                                cache.put(query)
+                        results.append(query)
                         pending.pop(0)
                         checkpoint()
-                        # Stop the batch on any unverified query; retain all not-run requests.
-                        break
-                    pending.pop(0)
+                except Exception as exc:
+                    reason = str(exc) if isinstance(exc, SessionError) else (
+                        'sellersprite_query_failed' if querying else 'sellersprite_collection_blocked')
+                    failure = ({**item, 'status': 'failed'} if querying else {'status': 'blocked'})
+                    if querying:
+                        pending.pop(0)
+                    if attempts:
+                        failure['period_attempts'] = attempts
+                    failures.append({**failure, 'reason': reason})
                     checkpoint()
-            finally:
-                if context is not None:
-                    context.close()
-    except Exception as exc:
-        reason = str(exc) if isinstance(exc, SessionError) else 'sellersprite_collection_blocked'
-        failures.append({'status': 'blocked', 'reason': reason})
-    checkpoint()
+                    break
+                finally:
+                    if cache and context is not None:
+                        closing, context = context, None
+                        closing.close()
+        finally:
+            if context is not None:
+                context.close()
     return results, failures
 
 

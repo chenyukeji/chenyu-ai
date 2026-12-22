@@ -130,3 +130,113 @@ def test_period_and_scope_are_verified_on_empty_result(monkeypatch):
     page.url += '&marketId=4'
     with pytest.raises(COLLECTOR.SessionError, match='scope_mismatch'):
         COLLECTOR.collect_period(page, 'US', 'B012345678', None)
+
+
+@pytest.fixture
+def website(tmp_path, monkeypatch):
+    import json
+    import time
+    from datetime import datetime, timezone
+    entry = tmp_path/'entry.json'
+    entry.write_text(json.dumps({'version': 1, 'browser_data_dir': str(tmp_path)}))
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_ENTRY_CONFIG', str(entry))
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_QUERY_SCOPE', 'a'*64)
+    monkeypatch.setattr(COLLECTOR, 'launch_context', lambda *args: (MagicMock(), MagicMock(), None))
+    monkeypatch.setattr(COLLECTOR, 'login', lambda *args: None)
+
+    def collect(page, market, asin, **options):
+        time.sleep(.03)
+        result = dict(asin=asin, marketplace=market, retrieved_at=datetime.now(timezone.utc).isoformat(),
+                      source_url=COLLECTOR.BASE_URL+f'?marketId={COLLECTOR.MARKET_IDS[market]}&q={asin}',
+                      source_tool='sellersprite_reverse_asin', period='最近30天',
+                      rows=[dict(keyword='cake', natural=True, traffic_types=['自然搜索词'])])
+        if options:
+            result['period_attempts'] = [dict(period='最近30天', status='verified')]
+        return result
+    live = Mock(side_effect=collect)
+    monkeypatch.setattr(COLLECTOR, 'collect', live)
+
+    def submit(n, market='DE', months=(), **opts):
+        key = market, 'B012345678'
+        return COLLECTOR.collect_requests([key, key], tmp_path/f'{n}.json', MagicMock(), f'user{n}', 'secret',
+                                          seasonal_months={key: months}, **opts)
+    return submit, live
+
+
+def test_simultaneous_submissions_single_flight_and_exact_scope(website, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    submit, live = website
+    with ThreadPoolExecutor(6) as pool:
+        results = list(pool.map(submit, range(6)))
+    assert live.call_count == 1
+    assert all(v == results[0] for v in results) and len(results[0][0]) == 1
+    assert results[0][1] == []
+    submit(6, 'US')
+    submit(7, months=['2025-02'])
+    submit(8, months=['2025-02'])
+    assert live.call_count == 3
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_QUERY_SCOPE', 'b'*64)
+    submit(9)
+    assert live.call_count == 4
+    monkeypatch.delenv('CHENYU_SELLERSPRITE_QUERY_SCOPE')
+    submit(10)
+    submit(11)
+    assert live.call_count == 6
+
+
+def test_no_empty_reuse_and_no_guard_bypass(website, monkeypatch):
+    import time
+    submit, live = website
+    original = live.side_effect
+    live.side_effect = COLLECTOR.SessionError('sellersprite_query_no_verified_rows')
+    assert submit(1)[1][0]['reason'] == 'sellersprite_query_no_verified_rows'
+    live.side_effect = original
+    assert submit(2)[0]
+    COLLECTOR.SessionStore('user3').failed('sellersprite_security_challenge_requires_user')
+    assert submit(3)[1][0]['reason'] == 'sellersprite_security_challenge_requires_user'
+    assert live.call_count == 2
+    monkeypatch.setattr(COLLECTOR, 'ensure_login', lambda *a, **kw: dict(login_status='verified',session_reused=True))
+    assert submit(4, verified_after=time.time())[0]
+    assert live.call_count == 3
+
+
+def test_reject_corruption_wrong_scope_and_stale_results(website):
+    submit, _ = website
+    q = submit(5)[0][0]
+    valid = lambda item: COLLECTOR.reusable(item, ('DE','B012345678'), ())
+    assert valid(q)
+    for fields in [dict(rows=[]), dict(rows=q['rows']*2), dict(source_url=q['source_url']+'&token=x'),
+                   dict(period='2025-12'), dict(retrieved_at='2020-01-01T00:00:00+00:00'),
+                   dict(marketplace='US'), dict(asin='B012345679'), dict(rows=[{}])]:
+        assert not valid({**q, **fields})
+
+
+def test_shared_budget_and_recovery_uses_live_assigned_session(website, monkeypatch, tmp_path):
+    import json
+    import time
+    submit, live = website
+    launch = Mock(return_value=(MagicMock(), MagicMock(), None))
+    monkeypatch.setattr(COLLECTOR, 'launch_context', launch)
+    login = Mock(return_value=dict(login_status='verified',session_reused=True))
+    monkeypatch.setattr(COLLECTOR, 'ensure_login', login)
+    after = time.time()
+    output = tmp_path/'sellersprite-keywords.json'
+    COLLECTOR.collect_requests([('DE','B012345678')],output,MagicMock(),'user1','secret')
+    assert 0 < launch.call_args.args[1]['session_wait_seconds'] <= 120
+    assert json.loads(output.read_text())['query_plan'] == [dict(marketplace='DE',asin='B012345678',months=[])]
+    assert submit(1,verified_after=after)[0]
+    assert login.call_args.kwargs['check_only'] and login.call_args.args[2] == ''
+    assert live.call_count == 1
+    assert submit(2,verified_after=after)[0]
+    assert live.call_count == 2
+
+
+def test_historical_chain_is_bound_to_exact_order(website):
+    submit, _ = website
+    q = submit(1, months=['2025-03','2025-04'])[0][0]
+    q['period']='2025-04'
+    q['period_attempts']=[dict(period='最近30天',status='empty'),dict(period='2025-03',status='unavailable'),
+                          dict(period='2025-04',status='verified')]
+    assert COLLECTOR.reusable(q, ('DE','B012345678'), ['2025-03','2025-04'])
+    assert not COLLECTOR.reusable(q, ('DE','B012345678'), ['2025-04','2025-03'])
+    assert not COLLECTOR.reusable(q, ('DE','B012345678'), [])

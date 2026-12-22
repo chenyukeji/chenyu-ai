@@ -6,6 +6,7 @@ The browser stays running between tasks unless an oversized idle cache is safely
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import argparse
 import hashlib
 import json
@@ -185,13 +186,54 @@ class SessionStore:
         self._check_operation()
         lease = SessionStore(self.account)
         lease.root = self.root
-        lease.acquire(timeout, name='operation.lock', check=self._check_operation)
+        deadline = time.monotonic() + timeout
+        with self._turn(deadline):
+            lease.acquire(max(0, deadline - time.monotonic()), name='operation.lock', check=self._check_operation)
         self.operation_lock = lease
         try:
             self._check_operation()
         except BaseException:
             self.release_operation()
             raise
+
+    @contextmanager
+    def _turn(self, deadline):
+        """Order web collectors on this host, keeping operation.lock compatible with older jobs."""
+        if os.name == 'nt':
+            yield
+            return
+        import fcntl
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        queue = self.root / 'queue'
+        queue.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Publish an already locked ticket. A killed process loses its kernel lock
+        # even if the machine never got to run its cleanup code.
+        with tempfile.NamedTemporaryFile(dir=queue) as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            ticket = queue / f'{time.monotonic_ns():024}-{Path(stream.name).name}.ticket'
+            os.link(stream.name, ticket)
+            try:
+                while True:
+                    self._check_operation()
+                    for other in queue.glob('*.ticket'):
+                        if other.name >= ticket.name:
+                            continue
+                        try:
+                            with other.open('rb') as handle:
+                                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                other.unlink(missing_ok=True)
+                        except FileNotFoundError:
+                            continue
+                        except BlockingIOError:
+                            break
+                    else:
+                        yield
+                        return
+                    if time.monotonic() >= deadline:
+                        raise SessionError('sellersprite_session_busy')
+                    time.sleep(0.2)
+            finally:
+                ticket.unlink(missing_ok=True)
 
     def release_operation(self):
         if self.operation_lock is not None:
@@ -291,6 +333,7 @@ class SessionStore:
         # Retain the last login's cooldown if the session immediately disappears.
         guard = read_json(self.guard)
         private_write(self.guard, {'block_reason': None,
+                                  'verified_at': time.time(),
                                   'retry_after': guard.get('retry_after', 0)})
 
 
@@ -436,7 +479,8 @@ def start_browser(runtime, store, headless=True):
         return endpoint, False
     store.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
     environment = {key: value for key, value in os.environ.items()
-                   if key not in {'CHENYU_SELLERSPRITE_USERNAME', 'CHENYU_SELLERSPRITE_PASSWORD'}}
+                   if key not in {'CHENYU_SELLERSPRITE_USERNAME', 'CHENYU_SELLERSPRITE_PASSWORD',
+                                  'CHENYU_SELLERSPRITE_QUERY_SCOPE'}}
     command = [runtime.chromium.executable_path, f'--user-data-dir={store.profile}',
                '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
                '--no-first-run', '--no-default-browser-check', '--disable-dev-shm-usage',
