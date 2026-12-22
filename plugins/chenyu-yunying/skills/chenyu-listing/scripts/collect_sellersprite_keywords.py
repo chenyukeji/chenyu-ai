@@ -260,9 +260,10 @@ def collect_requests(requests, output, open_runtime, username, password, *, seas
                 cache = QueryCache(store, namespace, key, months) if namespace else None
                 deadline = time.monotonic() + budget
                 try:
-                    with cache.turn(budget) if cache else nullcontext():
-                        query = cache.get(verified_after or 0) if cache else None
-                        hit = reusable(query, key, months)
+                    lookup = (cache.lookup(budget, verified_after or 0, lambda q: reusable(q, key, months))
+                              if cache else nullcontext())
+                    with lookup as query:
+                        hit = query is not None
                         if not hit or (verified_after is not None and not results):
                             if runtime is None:
                                 runtime = stack.enter_context(open_runtime())

@@ -26,6 +26,19 @@ class QueryCache:
         self.digest = hashlib.sha256(json.dumps(['reverse-v1', *key, *months]).encode()).hexdigest()
 
     @contextmanager
+    def lookup(self, timeout, after, valid):
+        # Concurrent readers do not queue behind a writer or each other.
+        # Misses must re-read under the lease after an earlier collector finishes.
+        self.store._check_operation()
+        value = self.get(after)
+        if valid(value):
+            yield value
+            return
+        with self.turn(timeout):
+            value = self.get(after)
+            yield value if valid(value) else None
+
+    @contextmanager
     def turn(self, timeout):
         # One bounded lock stripe per query. Never wait for another key while
         # holding an account, including when two batches list ASINs in reverse.
@@ -38,17 +51,19 @@ class QueryCache:
         finally:
             lease.release()
 
-    def _db(self):
+    def _db(self, *, readonly=False):
         path = self.root / 'keywords.sqlite3'
         if path.is_symlink():
             raise OSError('Invalid evidence cache')
+        if readonly:
+            return sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=.1)
         if not path.exists():
             path.touch(mode=0o600, exist_ok=True)
         return sqlite3.connect(path, timeout=2)
 
     def get(self, after=0):
         try:
-            with closing(self._db()) as db:
+            with closing(self._db(readonly=True)) as db:
                 row = db.execute('SELECT data, stamp, origin FROM evidence WHERE id=?', (self.digest,)).fetchone()
             if not row or not 0 <= time.time()-row[1] < TTL or row[1] <= after:
                 return

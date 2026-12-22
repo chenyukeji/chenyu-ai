@@ -240,3 +240,12 @@ def test_historical_chain_is_bound_to_exact_order(website):
     assert COLLECTOR.reusable(q, ('DE','B012345678'), ['2025-03','2025-04'])
     assert not COLLECTOR.reusable(q, ('DE','B012345678'), ['2025-04','2025-03'])
     assert not COLLECTOR.reusable(q, ('DE','B012345678'), [])
+
+
+def test_warm_query_does_not_wait_for_a_lock_or_launch(website, monkeypatch):
+    submit, live = website
+    result = submit(1)
+    monkeypatch.setattr(COLLECTOR.QueryCache, 'turn', Mock(side_effect=AssertionError('waited')))
+    monkeypatch.setattr(COLLECTOR, 'launch_context', Mock(side_effect=AssertionError('opened')))
+    assert submit(2) == result
+    assert live.call_count == 1
