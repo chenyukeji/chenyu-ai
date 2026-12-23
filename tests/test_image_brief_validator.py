@@ -759,7 +759,7 @@ def test_single_uploaded_canvas_can_anchor_its_own_brief():
            'mapped_task_ids': [main['id']]}
     data['own_images'] = [own]
     main['visual_anchor'] = {'source_image_id': own['id'], 'reference_slot': 1}
-    result = VALIDATOR.validate(data)
+    result = VALIDATOR.validate(data, require_plan=True)
     assert result['ready_for_delivery'], result['errors']
     for changes in ({'mapped_task_ids': []}, {'asset': 'another.png'}, {'source': ''}):
         data['own_images'] = [{**own, **changes}]
@@ -1104,3 +1104,79 @@ def test_v4_literal_filename_on_image_is_allowed_and_historical_brief_is_readabl
     task['instructions'] += '；标题另含 Design.png'
     assert not any('instead of filenames' in msg for msg in VALIDATOR.validate(data)['errors'])
     assert VALIDATOR.validate(integrated_package())['errors'] == []
+
+
+def test_new_gallery_plan_gate_preserves_historical_and_uploaded_edit_checks():
+    data = focused_package()
+    assert VALIDATOR.validate(data)['ready_for_delivery']
+    assert VALIDATOR.validate(data, edit_sheet=True, require_plan=True)['ready_for_delivery']
+    errors = VALIDATOR.validate(data, require_plan=True)['errors']
+    assert len(errors) == 1 and 'V1].gallery_plan' in errors[0]
+    plan = data['products'][0]['gallery_plan'] = {
+        'category': '滤芯', 'reference_priorities': '保留放置过程和实际使用位置',
+        'wearable': False, 'use_views': {'T-M1': '分步展示放置产品的动作'},
+        'size': 'show', 'size_reason': '核对三个方向的实测尺寸，便于选购',
+    }
+    # T3 is a size image. Its presence matters, its position is flexible.
+    assert VALIDATOR.validate(data, require_plan=True)['errors'] == []
+    plan['size'] = 'omit'
+    assert any('conflicts' in e for e in VALIDATOR.validate(data)['errors'])
+    plan.update(size='pending', size_reason='外框测量端点待核对')
+    assert any('外框测量端点待核对' in e for e in VALIDATOR.validate(data)['errors'])
+    plan['size'] = 'show'
+    plan['reference_priorities'] = ' '
+    assert any('reference_priorities' in e for e in VALIDATOR.validate(data)['errors'])
+
+
+def plan_errors(plan, rows):
+    errors = []
+    tasks = [dict(id=id_, type=kind, instructions=text) for id_, kind, text in rows]
+    VALIDATOR.validate_gallery_plan({'id': '本款', 'gallery_plan': plan}, tasks, errors)
+    return errors
+
+
+def test_earring_views_have_to_reach_two_real_rows_of_the_current_variant():
+    plan = {
+        'category': '耳环', 'reference_priorities': '合并重复花纹，展示垂落位置和穿搭',
+        'size': 'show', 'size_reason': '吊坠不含耳钩', 'wearable': True,
+        'use_views': {'T3': '耳侧展示垂落位置', 'T6': '半身展示礼服搭配'},
+    }
+    rows = [('T2', 'size', '吊坠长宽'), ('T3', 'closeup_scene', '真人耳侧展示垂落位置'),
+            ('T6', 'scene', '半身展示礼服搭配')]
+    assert not plan_errors(plan, rows)
+    assert any('conflicts' in e for e in plan_errors(plan, rows[1:]))
+    assert any('use_views[T6]' in e for e in plan_errors(plan, rows[:2]))
+    plan['use_views']['T6'] = '耳侧展示垂落位置'
+    duplicate = rows[:2] + [('T6', 'scene', '同样用耳侧展示垂落位置')]
+    assert any('repeats' in e for e in plan_errors(plan, duplicate))
+    plan['use_views'].pop('T6')
+    assert any('2 distinct' in e for e in plan_errors(plan, rows))
+    plan['use_exception'] = '用户指定只做一张佩戴近景，其余用静物'
+    assert not plan_errors(plan, rows)
+
+
+def test_winter_set_can_show_known_measurements_and_keep_two_wearing_goals():
+    plan = {
+        'category': '帽袜手套', 'wearable': True, 'reference_priorities': '整套与手部动作分别呈现',
+        'size': 'show', 'size_reason': '帽高已确认，省略可选且未核实的毛球直径',
+        'use_views': {'A': '冬季户外穿戴整套', 'B': '手握杯子展现腕口'},
+    }
+    rows = [('A', 'main_image', '冬季户外穿戴整套'), ('B', 'scene', '手握杯子展现腕口'),
+            ('C', 'size', '帽高')]
+    assert not plan_errors(plan, rows)
+    plan.update(use_views={}, use_exception='上传人明确要求三件全部平铺')
+    assert not plan_errors(plan, [('C', 'size', '帽高'), ('D', 'detail', '三件平铺')])
+
+
+def test_sticker_use_without_unnecessary_size_or_wearing_requirement():
+    plan = {
+        'category': '贴纸', 'reference_priorities': '保留本款印花和揭贴步骤',
+        'size': 'omit', 'size_reason': '用户明确只展示原图案与揭贴步骤',
+        'wearable': False, 'use_views': {'B': '揭起原图案贴纸贴在卡片上'},
+    }
+    rows = [('A', 'main_image', '本款印花'), ('B', 'process', '揭起原图案贴纸贴在卡片上')]
+    assert not plan_errors(plan, rows)
+    plan['use_views'] = {}
+    assert any('1 distinct' in e for e in plan_errors(plan, rows))
+    plan.update(wearable='false', use_views=[])
+    assert any('boolean' in e for e in plan_errors(plan, rows))

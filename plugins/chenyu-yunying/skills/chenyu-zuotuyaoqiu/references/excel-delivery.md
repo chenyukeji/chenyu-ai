@@ -53,7 +53,22 @@
 
 - `products[]`：每个变体有唯一 `id`、`product_content_image_id`、`product_content_image_source`、`product_content_image_source_ref`，以及候选 `own_main_image_id`、`supplier_image_id`（无候选填空字符串）。来源为 `own_main`、`supplier`、`confirmed_reference_main`；参考主图可来自任一清单，须有 `matching_basis` 且 source_ref 引用对应 ASIN。旧 `first_reference_main` 值仅作兼容，同样要求匹配依据。
 - 每个产品保存非空 `visual_direction`，其设计要求落实到各行 G 列，不另增顶部行；共用方向可使用相同文本。每个产品默认覆盖 7 个任务，对应 7 张交付图，首张为主图、末张为四宫格场景图。用户可调整张数：在该产品记录正整数 `image_count` 及原始数量要求 `image_count_instruction`；未指定时省略 image_count 或填 7，不以模型自己的 `task_count_reason` 擅自增减。这不限制整个包总任务数；共用任务须核对每个产品的成品数量。
-- 新作图包设置 `schema_version: 4`。回查旧 1–3 版时用 `--allow-legacy`，重新规划按当前版本。`image_tasks[]` 每项有唯一 `id`、`type`、非空 `product_ids`、`new_information`、`instructions`、`on_image_text`、`content_mappings`、`text_mappings`。每项新增 `composition`，含非空 `final_layout`、`replacements`、`optimizations`，前两项逐字落实到 G 列，分别描述最终取景、主辅关系、布局与本品替换；新包不再生成 `density_plan`，旧包该字段可读取但不要求写进 G 列；`optimizations` 保存本张设计选择及参考贡献，不要求为了填写该字段而改设计；不强制写入 G 列，也不输出独立设计优化段落。有嵌图时 `visual_anchor` 含已映射该任务的 `source_image_id` 与本行 `reference_slot`；非主图借鉴该参考的表达方法与层次；主图锚定首链接对应变体主图，保持有效展示内容和使用关系，人物、背景、机位与布局可采用相近风格的新设计。无嵌图记录具体 `reference_gap_reason`，仍写完整最终设计。旧版 `retained_layout/retained_density` 不再作为新包字段。主图第一，其余类型仍可用 `detail`、`feature`、`advantage`、`process`、`packaging`、`size`、`scene`、`closeup_scene`、`key_scene`、`four_grid`。
+- 新规划的普通整套图册按每个变体在 `products[]` 中保存 `gallery_plan`。它只供内部复核，沿用现有表格，不加列。单张任务及核实为按上传原表逐行改图的任务不要求此项。下面是耳饰的示例，图号和描述按实际方案填写。
+
+```json
+{
+  "category": "垂坠耳环",
+  "reference_priorities": "两条参考前几张都展示佩戴比例，保留耳侧近景，合并同一翅面特写。",
+  "size": "show",
+  "size_reason": "本款已核实吊坠长宽，影响垂落位置，尺寸图标明不含耳钩。",
+  "wearable": true,
+  "use_views": {"T3": "侧面露出耳垂和吊坠下沿", "T6": "半身展示耳饰与礼服领口的搭配"}
+}
+```
+
+- `category` 写实际品类。`reference_priorities` 写各参考的共同或独有信息、本款取舍及图位安排。无适用参考时写明依据。`size_reason` 写尺寸的购买价值、证据及取舍。已采用可信标注填 `size=show`，须有本款 `type=size` 任务。部分已知且只缺选填项时同样填 show。必需数据仍缺或冲突填 `pending` 并保留 size 任务，说明具体缺口，继续编排其他行。补齐前不能把这套标为完整可交付。无需求或原单明确另有安排填 `omit`，不得有 size 任务。不能仅因没数据就改填 omit。
+- `wearable` 是布尔值，标明是否为穿戴品。`use_views` 用本款任务 ID 对应 `instructions` 中逐字出现的具体使用效果短句。穿戴品只计真实穿戴，默认至少两张，其他商品默认至少一张真实使用或成品效果。同一图只能计一次，句子和购买目的须不同。受用户指定、图数、展示限制或其他真实条件影响，无法满足默认数量时用 `use_exception` 写清依据，按实际保留的图填写，零张用 `{}`。先自动修正不必要的遗漏。
+- 新作图包设置 `schema_version: 4`。回查历史包时用 `--allow-legacy`，重新规划按当前版本。`image_tasks[]` 每项有唯一 `id`、`type`、非空 `product_ids`、`new_information`、`instructions`、`on_image_text`、`content_mappings`、`text_mappings`。每项新增 `composition`，含非空 `final_layout`、`replacements`、`optimizations`，前两项逐字落实到 G 列，分别描述最终取景、主辅关系、布局与本品替换；新包不再生成 `density_plan`，旧包该字段可读取但不要求写进 G 列；`optimizations` 保存本张设计选择及参考贡献，不要求为了填写该字段而改设计；不强制写入 G 列，也不输出独立设计优化段落。有嵌图时 `visual_anchor` 含已映射该任务的 `source_image_id` 与本行 `reference_slot`；非主图借鉴该参考的表达方法与层次；主图锚定首链接对应变体主图，保持有效展示内容和使用关系，人物、背景、机位与布局可采用相近风格的新设计。无嵌图记录具体 `reference_gap_reason`，仍写完整最终设计。旧版 `retained_layout/retained_density` 不再作为新包字段。主图第一，其余类型仍可用 `detail`、`feature`、`advantage`、`process`、`packaging`、`size`、`scene`、`closeup_scene`、`key_scene`、`four_grid`。
 - 新规划任务在 `composition.visual_design` 写非空 `background`、`palette`、`typography`、`labels` 四项，分别记录本张背景层次、配色与落点、字体风格及层级、标签形式与位置；四项内容逐字融入 `instructions` 和 G 列。无新增文字时后两项明确不新增文字/标签。旧包缺该对象仍可读取，重新规划时补齐；脚本只检查传递是否完整，不能证明忠实参考或审美质量。
 - 新包每张填 `buyer_question`（同一变体内独立的购买问题）和 `new_information`（最终画面让买家看到的答案，作为 G 列的一句执行文字）。逐张与同变体其他图比较实质内容；换词不算新增信息。同一变体两图采用完全相同的参考内容模块时，先合并；确有可见差别才在后图 distinct_from 用前图任务 ID 对应 G 列原句，说明独有的部位、动作、使用关系或结果。
 - 每张 `product_checks` 记录适用变体的可见细节，每项含 `product_id`、`source_ref`、`expected`。来源填该变体的身份图 ID、其来源记录，或已映射到本任务的本款自有图 ID。多变体共用行引用额外实拍时，给相应 own_images 条目注明 product_id。expected 写进 G 列，例如“展开带上的糖果沿带长方向竖排”。共用行须覆盖每个适用变体。
@@ -74,7 +89,7 @@
 - 来源四宫格保存四项 `scene_cells`（`source_scene`、`source_text`）；采用的格子在目标任务 scene_cells 中写 `source_image_id`、原场景/文字、`output_scene`、`output_text`，末张成品仍须是四宫格，其他格可从不同来源或已确认的自有产品用途补足；不能把来源中不适用的格子硬套到本品。舍弃某格时用 `omitted_elements` 的 scene 项指明场景及原因，涵盖该格标签。采用的有字格须落地准确改写文字。
 - 内部记录实际嵌图所在任务、来源 ASIN/原图编号、参考图重复引用时的独立用途；逐链接统计可用数、实际嵌入数及有适用候选未选的原因。仅借鉴构图/配色时，在内容映射写出实际采用的设计方法；无需继承来源宣传文字。
 
-校验器检查字段、每产品默认 7 张或用户指定张数与首张主图/末张用户明确指定版式（默认四宫格）顺序、身份图关系、来源 ID、记录内容的映射/舍弃、重复舍弃的已用来源及批量套用理由、尺寸标签与换算、末张四宫格格数及场景区别、最终执行文字的落地。它能拦截没有用户指令或设计理由就省略辅助内容的尺寸任务、相同新增信息和尺寸辅助描述的原样重复；语义近似、设计质量、事实真实性和外部链接是否遗漏须按下方流程复核，不能因脚本通过就宣称这些已验证。
+校验器检查每款图册的尺寸决策和实际图位是否一致、使用效果是否落到本款执行文字及例外依据，同时检查字段、每产品默认 7 张或用户指定张数与首张主图/末张用户明确指定版式（默认四宫格）顺序、身份图关系、来源 ID、记录内容的映射/舍弃、重复舍弃的已用来源及批量套用理由、尺寸标签与换算、末张四宫格格数及场景区别、最终执行文字的落地。它能拦截没有用户指令或设计理由就省略辅助内容的尺寸任务、相同新增信息和尺寸辅助描述的原样重复；语义近似、设计质量、事实真实性和外部链接是否遗漏须按下方流程复核，不能因脚本通过就宣称这些已验证。
 
 ## 导出与验收
 

@@ -269,7 +269,48 @@ def validate_gallery_focus(task, products, own_images, edit_quote, errors):
         errors.append(f'{path}.dimension_arrows must bind each label to its endpoints and placement in the same instruction')
 
 
-def validate_visual_contract(image_brief, errors, *, edit_sheet=False):
+def validate_gallery_plan(product, product_tasks, errors):
+    """Check one variant's size decision and visible uses, without fixing middle slots."""
+    path = f'$.products[{product["id"]}].gallery_plan'
+    plan = product.get('gallery_plan')
+    if not isinstance(plan, dict):
+        errors.append(f'{path} is required for a new gallery (see references/excel-delivery.md)')
+        return
+    for key in ('category', 'reference_priorities', 'size_reason'):
+        if not isinstance(plan.get(key), str) or not plan[key].strip():
+            errors.append(f'{path}.{key} must explain the plan for this product')
+
+    size = plan.get('size')
+    has_size = any(task.get('type') == 'size' for task in product_tasks)
+    if size not in ('show', 'pending', 'omit'):
+        errors.append(f'{path}.size must be show, pending or omit')
+    elif has_size != (size != 'omit'):
+        errors.append(f'{path}.size={size} conflicts with the size tasks for this variant')
+    if size == 'pending':
+        errors.append(f'{path}.size still needs verified measurements: {plan.get("size_reason", "")}')
+
+    wearable = plan.get('wearable')
+    views = plan.get('use_views')
+    if not isinstance(wearable, bool) or not isinstance(views, dict):
+        errors.append(f'{path} needs a wearable boolean and a use_views object keyed by task ID')
+        return
+    instructions = {str(t['id']).strip(): str(t.get('instructions', '')) for t in product_tasks}
+    seen = set()
+    for task_id, phrase in views.items():
+        key = ''.join(words(phrase)) if isinstance(phrase, str) else ''
+        if not key or phrase not in instructions.get(task_id, ''):
+            errors.append(f'{path}.use_views[{task_id}] must quote actual use from the instructions for this variant')
+        elif key in seen:
+            errors.append(f'{path}.use_views[{task_id}] repeats the same view')
+        else:
+            seen.add(key)
+    target = 2 if wearable else 1
+    reason = plan.get('use_exception')
+    if len(seen) < target and not (isinstance(reason, str) and reason.strip()):
+        errors.append(f'{path} needs {target} distinct use_views or a specific use_exception')
+
+
+def validate_visual_contract(image_brief, errors, *, edit_sheet=False, require_plan=False):
     """Validate product identity, task planning and all reference inventories."""
     if not isinstance(image_brief, dict):
         errors.append('$ image brief must be an object')
@@ -407,6 +448,8 @@ def validate_visual_contract(image_brief, errors, *, edit_sheet=False):
         if expected_count > 1 and (not task_types or task_types[0] != 'main_image' or task_types.count('main_image') != 1):
             errors.append(f'$.image_tasks for product {product_id} must start with exactly one main_image')
         if expected_count > 1:
+            if not edit_sheet and (require_plan or 'gallery_plan' in product):
+                validate_gallery_plan(product, product_tasks, errors)
             final = product_tasks[-1] if product_tasks else {}
             if final:
                 final_scene_tasks.add(final['id'])
@@ -917,11 +960,11 @@ def validate_output_groups(image_brief, errors):
             errors.append(f'{path}.output_groups must cover each product exactly once')
 
 
-def validate(image_brief, *, edit_sheet=False):
+def validate(image_brief, *, edit_sheet=False, require_plan=False):
     errors, warnings = [], []
     image_strings = list(walk_strings(image_brief))
 
-    validate_visual_contract(image_brief, errors, edit_sheet=edit_sheet)
+    validate_visual_contract(image_brief, errors, edit_sheet=edit_sheet, require_plan=require_plan)
     validate_output_groups(image_brief, errors)
 
     for path, value in image_strings:
@@ -946,7 +989,7 @@ def validate(image_brief, *, edit_sheet=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('image_brief_package', type=Path)
-    parser.add_argument('--allow-legacy', action='store_true', help='Inspect an existing pre-v4 brief')
+    parser.add_argument('--allow-legacy', action='store_true', help='Inspect a historical brief without requiring a new gallery plan')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--research', type=Path, help='Existing crawler competitors.json with snapshot and images')
     parser.add_argument('--input', dest='inputs', type=Path, action='append', help='Original prompt or workbook for standalone runs')
@@ -955,7 +998,7 @@ def main():
     image_brief = json.loads(args.image_brief_package.read_text(encoding='utf-8'))
     from uploaded_edits import uploaded_edits
     edit_sheet = not args.research and not args.inputs and uploaded_edits(args.image_brief_package, image_brief)
-    result = validate(image_brief, edit_sheet=edit_sheet)
+    result = validate(image_brief, edit_sheet=edit_sheet, require_plan=not args.allow_legacy)
     if image_brief.get('schema_version') != 4 and not args.allow_legacy:
         result['errors'].append('New image briefs require schema_version=4; use --allow-legacy for historical review')
     from gallery_review import gallery_errors
