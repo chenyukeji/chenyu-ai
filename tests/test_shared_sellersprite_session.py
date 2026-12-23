@@ -534,3 +534,36 @@ def test_operation_fifo_and_abandoned_ticket(store):
         t.join(6)
     assert order == list(range(4))
     assert not list(queue.iterdir())
+
+
+def test_toast_pauses_other_tasks_and_preserves_longer_retry_after(store):
+    page = MagicMock()
+    page.context._chenyu_sellersprite_store = store
+    ss.install_guard(page, store)
+    report = page.expose_binding.call_args.args[1]
+    frame = {'frame': SimpleNamespace(url=ss.DEFAULT_URL)}
+    report(frame, 'sellersprite_rate_limited')
+    assert ss.read_json(store.guard)['retry_after'] >= ss.time.time() + 1799
+    store.failed('sellersprite_rate_limited', cooldown=7200)
+    report(frame, 'sellersprite_rate_limited')
+    assert ss.read_json(store.guard)['retry_after'] >= ss.time.time() + 7199
+    assert ss.SessionStore().operation_block()
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = '访问出错了，你请求的次数或频率超过限制，请稍后重试。'
+    assert ss.page_block_reason(page) == 'sellersprite_rate_limited'
+    assert '次数或频率超过限制' in page.add_init_script.call_args.args[0]
+
+
+def test_pace_persists_and_checks_guard_after_wait(store, monkeypatch):
+    page = MagicMock()
+    page.context._chenyu_sellersprite_store = store
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = ''
+    monkeypatch.setattr(ss.time, 'time', lambda: 1000.)
+    ss.pace_query(page)
+    page.wait_for_timeout.assert_not_called()
+    page.context._chenyu_sellersprite_store = ss.SessionStore()
+    page.wait_for_timeout.side_effect = lambda ms: store.failed('sellersprite_rate_limited')
+    with pytest.raises(ss.SessionError, match='cooldown'):
+        ss.pace_query(page)
+    page.wait_for_timeout.assert_called_once_with(15001)

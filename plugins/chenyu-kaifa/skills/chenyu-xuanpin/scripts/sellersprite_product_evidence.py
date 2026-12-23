@@ -6,7 +6,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import playwright_collector as browser
-from sellersprite_session import launch_context, ensure_login
+from sellersprite_product_cache import ProductCache
+from sellersprite_session import pace_query, launch_context, ensure_login, private_write, read_json, SessionError, assert_access
 from product_evidence import history_is_sufficient
 
 LOOKUP_URL = 'https://www.sellersprite.com/v3/competitor-lookup'
@@ -63,6 +64,7 @@ TABLE_JS = '''root => {
 def read_series(page, row, market, asin, series_asin, sales_scope, options, source):
     tab_name = 'sell' if sales_scope == 'parent' else 'amzunit'
     if sales_scope == 'parent':
+        pace_query(page)
         row.locator('.icon-historical-trend').click()
     else:
         header = page.locator('.el-table__header-wrapper th').filter(has_text=re.compile('子体销量')).last
@@ -73,12 +75,14 @@ def read_series(page, row, market, asin, series_asin, sales_scope, options, sour
         cell = row.locator('td.' + columns[0] + ' .border-bt').first
         if not cell.count():
             return {'collection_status': 'unavailable', 'history': [], 'block_reason': 'child_sales_entry_unavailable'}
+        pace_query(page)
         cell.click()
     dialog = page.locator('[role="dialog"]:visible').last
     try:
         dialog.wait_for(state='visible', timeout=15000)
         tab = dialog.locator(f'#tab-{tab_name}')
         if tab.get_attribute('aria-selected') != 'true':
+            pace_query(page)
             tab.click()
         pane = dialog.locator(f'#pane-{tab_name}')
         pane.wait_for(state='visible', timeout=15000)
@@ -110,6 +114,41 @@ def read_series(page, row, market, asin, series_asin, sales_scope, options, sour
         dialog.wait_for(state='hidden', timeout=5000)
 
 
+def _product(market, asin, parent, options, source, series):
+    preferred = next((series[key] for key in ('parent', 'child') if series.get(key, {}).get('history')), {})
+    return {'marketplace': market, 'asin': asin, 'parent_asin': parent,
+            'collection_status': 'complete' if series and all(v['collection_status'] == 'complete' for v in series.values()) else 'partial',
+            'history': preferred.get('history', []), 'sales_scope': preferred.get('sales_scope'),
+            'series': series, 'source_ref': source,
+            'collected_as_of': options.get('as_of_date') or date.today().isoformat(),
+            'coverage_note': '仅已完成月份；父子体分开；保留销量上下界；不足12个连续月须补查时间范围、父体与同族子体，不作为完整生命周期交付'}
+
+
+def _scopes(options):
+    return [k for k in ('parent', 'child') if options.get('sales_scope', 'both') in ('both', k)]
+
+
+def _cached(cache, market, asin, options):
+    if cache is None:
+        return {}
+    cutoff = options.get('as_of_date')
+    result = {}
+    for kind in _scopes(options):
+        saved = cache.get(kind, market, asin, cutoff)
+        if saved and saved.get('collected_as_of') == cutoff and saved.get('series', {}).get(kind, {}).get('history'):
+            result[kind] = saved
+    return result
+
+
+def _reuse(cache, market, asin, options):
+    saved = _cached(cache, market, asin, options)
+    if len(saved) != len(_scopes(options)) or len({r['parent_asin'] for r in saved.values()}) != 1:
+        return None
+    first = next(iter(saved.values()))
+    return _product(market, asin, first['parent_asin'], options, first['source_ref'],
+                    {k: r['series'][k] for k, r in saved.items()})
+
+
 def read_history(page, market, asin, options):
     browser._select_sellersprite_market(page, market)
     def trigger():
@@ -127,21 +166,34 @@ def read_history(page, market, asin, options):
         raise ValueError('history_parent_identity_unverified')
     source = LOOKUP_URL + '?' + urlencode({'market': market, 'asins': json.dumps([asin])})
     series = {}
-    for sales_scope, series_asin in [('parent', parent.group(1)), ('child', asin)]:
-        if options.get('sales_scope', 'both') not in ('both', sales_scope):
+    cache = options.get('_cache')
+    if cache:
+        cache.put('listing', market, asin, dict(matched[0], requested_asin=asin,
+                  enrichment_source='sellersprite_competitor_lookup'))
+    saved = _cached(cache, market, asin, options)
+    for sales_scope in _scopes(options):
+        old = saved.get(sales_scope)
+        if old and old['parent_asin'] == parent.group(1):
+            series[sales_scope] = old['series'][sales_scope]
             continue
+        series_asin = parent.group(1) if sales_scope == 'parent' else asin
         try:
-            series[sales_scope] = read_series(page, row, market, asin, series_asin, sales_scope, options, source)
+            value = read_series(page, row, market, asin, series_asin, sales_scope, options, source)
+            assert_access(page)
+            if cache and value.get('history'):
+                cache.put(sales_scope, market, asin,
+                          _product(market, asin, parent.group(1), options, source, {sales_scope: value}),
+                          options.get('as_of_date'))
+            series[sales_scope] = value
         except Exception as exc:
-            series[sales_scope] = {'collection_status': 'blocked', 'history': [],
-                'block_reason': str(exc) if type(exc) is ValueError else type(exc).__name__}
-    preferred = next((series[key] for key in ('parent', 'child') if series.get(key, {}).get('history')), {})
-    return {'marketplace': market, 'asin': asin, 'parent_asin': parent.group(1),
-            'collection_status': 'complete' if all(v['collection_status'] == 'complete' for v in series.values()) else 'partial',
-            'history': preferred.get('history', []), 'sales_scope': preferred.get('sales_scope'),
-            'series': series, 'source_ref': source,
-            'collected_as_of': options.get('as_of_date') or date.today().isoformat(),
-            'coverage_note': '仅已完成月份；父子体分开；保留销量上下界；不足12个连续月须补查时间范围、父体与同族子体，不作为完整生命周期交付'}
+            reason = str(exc) if isinstance(exc, (SessionError, ValueError)) and re.fullmatch('[a-z_]+', str(exc)) else type(exc).__name__
+            series[sales_scope] = {'collection_status': 'blocked', 'history': [], 'block_reason': reason}
+            if isinstance(exc, SessionError) or reason == 'TimeoutError':
+                break
+    product = _product(market, asin, parent.group(1), options, source, series)
+    if len(series) != len(_scopes(options)):
+        product['collection_status'] = 'partial'
+    return product
 
 
 def collect_product_evidence(payload):
@@ -156,39 +208,82 @@ def collect_product_evidence(payload):
         raise ValueError('sales_scope必须为both/parent/child')
     if payload.get('as_of_date'):
         date.fromisoformat(payload['as_of_date'])
-    options = {**(payload.get('browser') or {}), 'as_of_date': payload.get('as_of_date'), 'sales_scope': sales_scope}
-    outcomes = []
     user, password, _ = browser._sellersprite_credentials()
-    with browser._require_playwright()() as runtime:
-        context, page, _ = launch_context(runtime, options)
-        try:
-            auth = ensure_login(page, user, password, destination=LOOKUP_URL)
-            if auth.get('login_status') != 'verified':
-                return {'ok': False, 'status': 'AWAITING_ENRICHMENT',
-                        'block_reason': auth.get('block_reason') or 'sellersprite_login_unverified', 'products': []}
-            for asin in dict.fromkeys(asins):
+    cache = ProductCache({**payload, 'url': LOOKUP_URL}, user)
+    options = {**(payload.get('browser') or {}), 'as_of_date': payload.get('as_of_date') or date.today().isoformat(),
+               'sales_scope': sales_scope, '_cache': cache}
+    folder = Path(payload['run_dir']).expanduser().resolve() if payload.get('run_dir') else None
+    outcomes = {}
+    requested = list(dict.fromkeys(asins))
+
+    def save(item):
+        asin = item['asin']
+        outcomes[asin] = item
+        if folder and item.get('series'):
+            path = folder / f"product-history-{market}-{asin}.json"
+            # Keep independently verified scopes across interrupted and single-scope runs.
+            prior = read_json(path)
+            saved = {}
+            if all(prior.get(k) == item.get(k) for k in ('asin','marketplace','parent_asin','collected_as_of')):
+                saved = {k: v for k, v in prior.get('series', {}).items() if v.get('history')}
+            for k, v in item['series'].items():
+                if k not in saved or v.get('history'):
+                    saved[k] = v
+            combined = _product(market, asin, item['parent_asin'], options, item['source_ref'], saved)
+            if set(_scopes(options)) - saved.keys():
+                combined['collection_status'] = 'partial'
+            private_write(path, combined)
+
+    def reuse():
+        for asin in requested:
+            if asin not in outcomes and (item := _reuse(cache, market, asin, options)):
+                save(item)
+        return [a for a in requested if a not in outcomes]
+
+    def collect(page, pending):
+        auth = ensure_login(page, user, password, destination=LOOKUP_URL)
+        if auth.get('login_status') != 'verified':
+            return auth.get('block_reason') or 'sellersprite_login_unverified'
+        timeouts = 0
+        for asin in pending:
+            try:
+                item = read_history(page, market, asin, options)
+                save(item)
+                assert_access(page)
+                failed = any(v.get('block_reason') == 'TimeoutError' for v in item['series'].values())
+                timeouts = timeouts + 1 if failed else 0
+                if timeouts >= 2:
+                    return 'history_timeout_pause'
+            except SessionError:
+                raise
+            except Exception as exc:
+                reason = str(exc) if type(exc) is ValueError and re.fullmatch(r'[a-z_]+', str(exc)) else type(exc).__name__
+                save({'marketplace': market, 'asin': asin, 'collection_status': 'blocked',
+                      'block_reason': reason, 'history': []})
+                assert_access(page)
+                if reason not in ('confirmed_empty', 'history_parent_identity_unverified'):
+                    return reason
+
+    block = None
+    try:
+        if reuse():
+            with browser._require_playwright()() as runtime:
+                context, page, _ = launch_context(runtime, options)
                 try:
-                    outcomes.append(read_history(page, market, asin, options))
-                except Exception as exc:
-                    # Do not serialize browser exceptions containing session URLs or credentials.
-                    reason = str(exc) if type(exc) is ValueError and re.fullmatch(r'[a-z_]+', str(exc)) else type(exc).__name__
-                    outcomes.append({'marketplace': market, 'asin': asin, 'collection_status': 'blocked',
-                                     'block_reason': reason, 'history': []})
-                    if browser._sellersprite_auth_state(page) != 'authenticated' or browser._challenge_visible(page):
-                        break
-                    browser._goto(page, LOOKUP_URL)
-        finally:
-            context.close()
-    result = {'ok': True, 'status': 'COMPLETE' if all(p['collection_status'] == 'complete' for p in outcomes) else 'PARTIAL',
-              'products': outcomes,
-              'next_required_action': '先核对连续12个月覆盖；短历史继续检查全部时间范围、父体及同族子体，保留各自口径与实际访问阻塞；不得把有限观察作为生命周期交付。'}
-    if payload.get('run_dir'):
-        folder = Path(payload['run_dir']).expanduser().resolve()
-        folder.mkdir(parents=True, exist_ok=True)
-        for product in outcomes:
-            path = folder / f"product-history-{market}-{product['asin']}.json"
-            temporary = path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(product, ensure_ascii=False, indent=2), encoding='utf-8')
-            temporary.replace(path)
+                    if pending := reuse():
+                        block = collect(page, pending)
+                finally:
+                    context.close()
+    except SessionError as exc:
+        block = str(exc)
+    products = [outcomes[a] for a in requested if a in outcomes]
+    remaining = {a: [k for k in _scopes(options) if not outcomes.get(a, {}).get('series', {}).get(k, {}).get('history')]
+                 for a in requested}
+    result = {'ok': not block, 'status': 'AWAITING_ENRICHMENT' if block else
+              'COMPLETE' if products and all(p['collection_status'] == 'complete' for p in products) else 'PARTIAL',
+              'products': products, 'pending': {a: kinds for a, kinds in remaining.items() if kinds},
+              'block_reason': block,
+              'next_required_action': '按站点和父子体分别核对连续 12 个月覆盖。保留区间和缺失月份，恢复后只补未取得的记录。'}
+    if folder:
         result['run_dir'] = str(folder)
     return result

@@ -76,3 +76,97 @@ def test_short_or_gapped_history_is_not_complete():
     assert not history_is_sufficient(full[:6] + full[7:])
     full[-1]['sales_scope'] = 'child'
     assert not history_is_sufficient(full)
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    import sellersprite_product_evidence as evidence
+    import sellersprite_session as session
+    monkeypatch.setattr(session, 'base_dir', lambda: tmp_path)
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_USERNAME', 'test-account')
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_PASSWORD', 'fake')
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_QUERY_SCOPE','a'*64)
+    return evidence
+
+
+def test_product_cache_isolates_market_account_tenant_and_expiry(isolated, monkeypatch):
+    import sellersprite_product_cache as module
+    payload = {'url': isolated.LOOKUP_URL}
+    cache = module.ProductCache(payload, 'test-account')
+    t = [1000]
+    monkeypatch.setattr(module.time, 'time', lambda: t[0])
+    key = ('listing','US','B07XW1MJD8')
+    row = dict(asin=key[2], marketplace='US', observed_at='2026-12-23', product_name='Product',
+               source_ref=isolated.LOOKUP_URL, parent_asin='B123456789')
+    cache.put(*key, dict(row, product_name=''))
+    assert not cache.get(*key)
+    cache.put(*key, row)
+    assert cache.get(*key) == row
+    assert not cache.get('listing', 'DE', key[2])
+    assert not module.ProductCache(payload, 'other').get(*key)
+    result = isolated.browser.collect_sellersprite_by_asin(dict(marketplace='US',asins=[key[2]]*2))
+    assert result['records'] == [row] and result['outcomes'][0]['query_mode']=='cache'
+    monkeypatch.setenv('CHENYU_SELLERSPRITE_QUERY_SCOPE','b'*64)
+    assert not module.ProductCache(payload, 'test-account').get(*key)
+    t[0] += 1801
+    assert not cache.get(*key)
+
+
+def test_resume_only_missing_scope_and_no_browser_after_success(isolated, monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    e = isolated
+    asin, parent = 'B07XW1MJD8','B123456789'
+    page = MagicMock()
+    page.locator.return_value.filter.return_value.first.inner_text.return_value = '父ASIN : '+parent
+    launch = MagicMock(return_value=(MagicMock(),page,None))
+    monkeypatch.setattr(e.browser,'_require_playwright',lambda: MagicMock())
+    monkeypatch.setattr(e,'launch_context',launch)
+    monkeypatch.setattr(e,'assert_access',lambda p: None)
+    monkeypatch.setattr(e,'ensure_login',lambda *a,**kw:{'login_status':'verified'})
+    monkeypatch.setattr(e.browser,'_select_sellersprite_market',MagicMock())
+    monkeypatch.setattr(e.browser,'_wait_sellersprite_query',lambda *a: ([dict(asin=asin,marketplace='US')],0,'matched'))
+    calls=[]
+    def read(page,row,market,asin,target,scope,*args):
+        calls.append(scope)
+        if calls==['parent','child']:
+            raise TimeoutError()
+        return {'collection_status':'partial','history':[{'asin':target,'sales_scope':scope}]}
+    monkeypatch.setattr(e,'read_series',read)
+    args=dict(marketplace='US',asins=[asin,asin],run_dir=str(tmp_path),as_of_date='2026-12-23')
+    assert e.collect_product_evidence(args)['pending']=={asin:['child']}
+    assert not e.collect_product_evidence(args)['pending']
+    assert calls == ['parent','child','child']
+    result=e.collect_product_evidence(dict(args,sales_scope='child'))
+    assert set(result['products'][0]['series'])=={'child'}
+    assert launch.call_count==2
+    assert e.collect_product_evidence(dict(args,as_of_date='2026-11-23'))['status']=='PARTIAL'
+    assert calls[-2:]==['parent','child'] and launch.call_count==3
+
+
+def test_history_timeouts_stop_and_keep_unattempted_products(isolated, monkeypatch):
+    from unittest.mock import MagicMock
+    e = isolated
+    monkeypatch.setattr(e.browser, '_require_playwright', lambda: MagicMock())
+    context = MagicMock()
+    monkeypatch.setattr(e, 'launch_context', lambda *args: (context, MagicMock(), None))
+    monkeypatch.setattr(e, 'ensure_login', lambda *a, **kw: {'login_status': 'verified'})
+    monkeypatch.setattr(e, 'assert_access', lambda page: None)
+    def timed_out(page, market, asin, options):
+        return dict(asin=asin, collection_status='partial',
+                    series={'parent': {'block_reason':'TimeoutError','history':[]}})
+    monkeypatch.setattr(e, 'read_history', timed_out)
+    asins = ['B123456780','B123456781','B123456782']
+    output = e.collect_product_evidence(dict(marketplace='US', asins=asins))
+    assert output['block_reason']=='history_timeout_pause'
+    assert list(output['pending'])==asins
+    assert [x['asin'] for x in output['products']]==asins[:2]
+    context.close.assert_called_once()
+
+
+def test_paused_account_never_queries_or_reuses_old_results(isolated, monkeypatch):
+    import sellersprite_session as session
+    session.SessionStore().failed('sellersprite_security_challenge_requires_user')
+    monkeypatch.setattr(isolated.browser, '_require_playwright', lambda: pytest.fail('unexpected browser'))
+    result = isolated.collect_product_evidence(dict(marketplace='US', asins=['B123456780']))
+    assert result['block_reason']=='sellersprite_security_challenge_requires_user'
+    assert result['pending']=={'B123456780':['parent','child']}

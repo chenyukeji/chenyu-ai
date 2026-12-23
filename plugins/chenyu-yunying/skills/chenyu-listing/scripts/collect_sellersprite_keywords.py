@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 # Also support importlib-based callers without an installed Python package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sellersprite_session import (launch_context, ensure_login, auth_state,
+from sellersprite_session import (pace_query, launch_context, ensure_login, auth_state,
                                  assert_access, private_write, SessionError, SessionStore)
 from sellersprite_query_cache import QueryCache, scope, TTL
 
@@ -143,6 +143,7 @@ def collect_period(page, market: str, asin: str, month: str | None):
         return "unavailable", month, []
     page.get_by_placeholder("请输入单个ASIN或产品链接").first.fill(asin)
     assert_keyword_access(page)
+    pace_query(page)
     page.get_by_role("button", name="立即查询", exact=True).click()
     try:
         page.wait_for_url(lambda url: result_matches(url, market, asin), timeout=30000)

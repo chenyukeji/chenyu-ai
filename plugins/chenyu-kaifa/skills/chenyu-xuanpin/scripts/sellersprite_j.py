@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlparse
 
+from sellersprite_session import pace_query
 from playwright_collector import (
     BrowserCollectionError, MAX_PAGES, _ensure_sellersprite_variants_off, _challenge_visible, _goto, _launch_context,
     _login_sellersprite_in_page, _now_iso, _require_playwright, _sellersprite_auth_state,
@@ -73,6 +74,7 @@ def collect_recent_fbm(payload: dict) -> dict:
                     or "active" not in (market_button.get_attribute("class") or "")):
                 raise BrowserCollectionError("J 筛选条件未能在页面上确认")
             _ensure_sellersprite_variants_off(page)
+            pace_query(page)
             page.get_by_role("button", name="开始筛选").click()
             page.wait_for_function(
                 "() => new URL(location.href).searchParams.get('sellerTypes')?.includes('FBM')",
@@ -110,6 +112,7 @@ def collect_recent_fbm(payload: dict) -> dict:
                     break
                 previous = page.url
                 _ensure_sellersprite_variants_off(page)
+                pace_query(page)
                 next_button.click()
                 page.wait_for_function("previous => location.href !== previous",
                                        arg=previous, timeout=12000)

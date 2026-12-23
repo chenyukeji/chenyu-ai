@@ -9,7 +9,7 @@ import sqlite3
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlencode
 
 import playwright_collector as browser
-from sellersprite_session import assert_access
+from sellersprite_session import assert_access, pace_query, SessionError
 from category_sources import DOMAINS, normalize_url
 from sellersprite_j import PRODUCT_RESEARCH_URL, MARKET_LABELS, _item
 from new_releases_history import resolve_database_path
@@ -245,6 +245,7 @@ def response_matches(response, *, path, expected):
 
 
 def verified_query(page, trigger, *, path, expected):
+    pace_query(page)
     with page.expect_response(lambda r: response_matches(r, path=path, expected=expected), timeout=25000) as pending:
         trigger()
     response = pending.value
@@ -385,6 +386,7 @@ def collect_keyword_trends(payload):
             return (parsed.hostname=='www.sellersprite.com' and parsed.path=='/v2/keyword-research'
                     and args.get('station')==[market] and args.get('includeKeywords')==[keyword]
                     and response.request.resource_type=='document')
+        pace_query(page)
         with page.expect_response(query_matches,timeout=25000) as pending:
             page.locator('button').filter(has_text='开始筛选').first.click()
         response=pending.value
@@ -423,6 +425,7 @@ def collect_keyword_trends(payload):
             control=row.locator('.show-monopoly-trends[pop-type="search"]').first
             path=f'/v2/keyword/history-trend-month/{station}'
             try:
+                pace_query(page)
                 with page.expect_response(lambda r: response_matches(r,path=path,expected={'q':name}),timeout=20000) as pending:
                     control.click()
                 trend=pending.value
@@ -430,6 +433,8 @@ def collect_keyword_trends(payload):
                 records.extend(parse_keyword_series(trend.json(),market,name,trend.url))
                 if browser._wait_for_sellersprite_identity(page)!='authenticated':
                     raise browser.BrowserCollectionError('sellersprite_session_lost')
+            except SessionError:
+                raise
             except Exception as exc:
                 # Retain only the verified current-month row when a history permission/query fails.
                 cells=row.locator('td').all_inner_texts()

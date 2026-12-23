@@ -16,6 +16,8 @@ from urllib.parse import urljoin, urlparse, unquote
 
 from selection_metrics import extract as _extract_selection_metrics
 
+from sellersprite_product_cache import ProductCache
+from sellersprite_session import pace_query, SessionError
 from sellersprite_session import (
     launch_context as _launch_shared_sellersprite_context,
     assert_access as _assert_sellersprite_access,
@@ -1089,6 +1091,7 @@ class _SellerSpriteQueryResponse:
 
 
 def _wait_sellersprite_query(page, payload, marketplace, asins, trigger, query_timeout_ms, query_poll_ms):
+    pace_query(page)
     observed = _SellerSpriteQueryResponse(page, asins)
     started = time.monotonic()
     matched = []
@@ -1100,18 +1103,24 @@ def _wait_sellersprite_query(page, payload, marketplace, asins, trigger, query_t
             if _challenge_visible(page):
                 reason = "login_or_challenge"
                 break
-            if _sellersprite_auth_state(page) == "guest":
+            state = _sellersprite_auth_state(page)
+            if state == 'blocked':
+                _assert_sellersprite_access(page)
+                reason = "sellersprite_query_blocked"
+                break
+            if state == "guest":
                 reason = "sellersprite_login_required"
                 break
             if observed.error:
                 reason = observed.error
                 break
-            if observed.completed and _sellersprite_auth_state(page) == "authenticated":
+            if observed.completed and state == "authenticated":
                 if observed.empty:
                     reason = "confirmed_empty"
                     break
                 records = extract_sellersprite_table(page, {**payload, "marketplace": marketplace})
-                matched = [row for row in records if str(row.get("asin") or "").upper() in asins]
+                matched = [row for row in records if str(row.get("asin") or "").upper() in asins
+                           and row.get("marketplace", marketplace) == marketplace]
                 if len({row["asin"] for row in matched}) == len(asins):
                     reason = "matched"
                     break
@@ -1153,14 +1162,59 @@ def collect_sellersprite_by_asin(payload: dict) -> dict:
     batch_size = max(1, min(int(payload.get("batch_size", 60)), 60))
     batch_queries = bool(payload.get("batch_queries", True))
     username, password, credential_source = _sellersprite_credentials()
+    cache = ProductCache({**payload, "url": url}, username)
     records, outcomes = [], []
+
+    def reuse(requested):
+        missing = []
+        for asin in requested:
+            item = cache.get('listing', marketplace, asin)
+            if not item:
+                missing.append(asin)
+                continue
+            records.append(item)
+            outcomes.append(dict(asin=asin, status='enriched', record_count=1, elapsed_ms=0,
+                                 stop_reason='matched', query_mode='cache', observed_at=item['observed_at']))
+        return missing
+
     block_reason = None
     selected_market = None
     refreshed = False
     login_attempted = False
+
+    def finish(source_url, profile=None):
+        seen = {o["asin"] for o in outcomes}
+        outcomes.extend({"asin": a, "status": "blocked", "record_count": 0, "stop_reason": block_reason or "query_not_completed"} for a in asins if a not in seen)
+        unique = {row["asin"]: row for row in records}
+        result = {
+            "collection_status": "blocked" if block_reason else "complete" if len(unique) == len(asins) else "partial",
+            "block_reason": block_reason,
+            "records": list(unique.values()), "outcomes": outcomes,
+            "errors": [{"code": block_reason}] if block_reason else [],
+            "profile_dir": str(profile) if profile else None,
+            "source_metadata": {"source": "sellersprite_competitor_lookup", "marketplace": marketplace,
+                "selected_market": selected_market, "url": source_url, "observed_at": _now_iso(),
+                "credential_source": credential_source, "login_attempted": login_attempted, "query_timeout_ms": timeout,
+                "batch_queries": batch_queries, "batch_size": batch_size},
+            "counts": {"requested": len(asins), "enriched": len(unique), "missing": len(asins) - len(unique)},
+        }
+        if payload.get("output_path"):
+            target = Path(payload["output_path"]).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            result["output_path"] = str(target)
+        return result
+
+    pending = reuse(asins)
+    if not pending:
+        return finish(url)
     with _require_playwright()() as runtime:
         context, page, profile = _launch_context(runtime, {**payload, "url": url})
         try:
+            # Check again under operation.lock in case another task just filled the cache.
+            pending = reuse(pending)
+            if not pending:
+                return finish(url, profile)
             _goto(page, url)
             block_reason = _wait_for_sellersprite_session(page)
             challenge_visible = bool(block_reason and _challenge_visible(page))
@@ -1174,7 +1228,7 @@ def collect_sellersprite_by_asin(payload: dict) -> dict:
                     block_reason = "sellersprite_login_unverified"
             if not block_reason:
                 selected_market = _select_sellersprite_market(page, marketplace)
-                queue = [asins[i:i + batch_size] for i in range(0, len(asins), batch_size)] if batch_queries else [[a] for a in asins]
+                queue = [pending[i:i + batch_size] for i in range(0, len(pending), batch_size)] if batch_queries else [[a] for a in pending]
                 while queue:
                     group = queue.pop(0)
                     try:
@@ -1186,6 +1240,9 @@ def collect_sellersprite_by_asin(payload: dict) -> dict:
                                 _wait_for_sellersprite_asin_input(page, 5000).fill(group[0])
                                 page.get_by_role("button", name=re.compile(r"立即查询|search", re.I)).first.click()
                             found, elapsed, reason = _wait_sellersprite_query(page, payload, marketplace, group, trigger, timeout, poll)
+                    except SessionError as exc:
+                        block_reason = str(exc)
+                        break
                     except Exception:
                         found, elapsed, reason = [], 0, "query_browser_error"
                     if len(group) == 1 and reason in {"query_result_mismatch", "query_parse_error"}:
@@ -1214,6 +1271,7 @@ def collect_sellersprite_by_asin(payload: dict) -> dict:
                     matched_asins = set()
                     for record in found:
                         record.update(enrichment_source="sellersprite_competitor_lookup", requested_asin=record["asin"])
+                        cache.put('listing', marketplace, record["asin"], record)
                         matched_asins.add(record["asin"])
                         records.append(record)
                         outcomes.append({"asin": record["asin"], "status": "enriched", "record_count": 1, "elapsed_ms": elapsed, "stop_reason": "matched", "query_mode": mode})
@@ -1237,27 +1295,7 @@ def collect_sellersprite_by_asin(payload: dict) -> dict:
                         break
                     if delay:
                         page.wait_for_timeout(delay)
-            seen = {o["asin"] for o in outcomes}
-            outcomes.extend({"asin": a, "status": "blocked", "record_count": 0, "stop_reason": block_reason or "query_not_completed"} for a in asins if a not in seen)
-            unique = {row["asin"]: row for row in records}
-            result = {
-                "collection_status": "blocked" if block_reason else "complete" if len(unique) == len(asins) else "partial",
-                "block_reason": block_reason,
-                "records": list(unique.values()), "outcomes": outcomes,
-                "errors": [{"code": block_reason}] if block_reason else [],
-                "profile_dir": str(profile),
-                "source_metadata": {"source": "sellersprite_competitor_lookup", "marketplace": marketplace,
-                    "selected_market": selected_market, "url": page.url, "observed_at": _now_iso(),
-                    "credential_source": credential_source, "login_attempted": login_attempted, "query_timeout_ms": timeout,
-                    "batch_queries": batch_queries, "batch_size": batch_size},
-                "counts": {"requested": len(asins), "enriched": len(unique), "missing": len(asins) - len(unique)},
-            }
-            if payload.get("output_path"):
-                target = Path(payload["output_path"]).expanduser().resolve()
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-                result["output_path"] = str(target)
-            return result
+            return finish(page.url, profile)
         finally:
             context.close()
 

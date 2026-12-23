@@ -23,6 +23,9 @@ from urllib.parse import urlparse
 LOGIN_URL = 'https://www.sellersprite.com/cn/w/user/login'
 DEFAULT_URL = 'https://www.sellersprite.com/v3/competitor-lookup'
 COOLDOWN_SECONDS = 300
+QUERY_INTERVAL = 15
+RATE_COOLDOWN = 1800
+RATE_MESSAGE = r'次数或频率超过限制|(?:查询|访问|操作|请求)(?:过于|太)?频繁|(?:查询|访问|请求)次数(?:已达上限|超过限制)|too many requests|rate limit exceeded'
 BROWSER_CACHE_LIMIT = 1024 ** 3
 HARD_BLOCKS = {'sellersprite_account_locked', 'invalid_credentials',
                'sellersprite_security_challenge_requires_user', 'sellersprite_session_lost',
@@ -320,11 +323,17 @@ class SessionStore:
 
     def failed(self, reason, *, cooldown=COOLDOWN_SECONDS):
         self.recovery_failed = True
-        previous = read_json(self.guard).get('block_reason')
+        guard = read_json(self.guard)
+        previous = guard.get('block_reason')
         if previous in HARD_BLOCKS:
             return previous
-        private_write(self.guard, {'block_reason': reason,
-                                  'retry_after': time.time() + cooldown})
+        now = time.time()
+        if reason == 'sellersprite_rate_limited':
+            cooldown = max(RATE_COOLDOWN, cooldown)
+        if previous == 'sellersprite_rate_limited' and reason not in HARD_BLOCKS:
+            if guard.get('retry_after', 0) >= now + cooldown:
+                return previous
+        private_write(self.guard, {'block_reason': reason, 'retry_after': now + cooldown})
         return reason
 
     def verified(self, *, recover=False):
@@ -622,6 +631,23 @@ def assert_access(page):
     store._check_operation()
 
 
+def pace_query(page):
+    """Reserve a business action while holding the shared account operation lock."""
+    store = getattr(getattr(page, 'context', None), '_chenyu_sellersprite_store', None)
+    if not isinstance(store, SessionStore):
+        return  # Generic collectors also handle non-SellerSprite pages.
+    assert_access(page)
+    path = store.root / 'query-clock.json'
+    remaining = read_json(path).get('next', 0) - time.time()
+    if remaining > 0:
+        if remaining > QUERY_INTERVAL + 1:
+            raise SessionError('sellersprite_query_clock_invalid')
+        # Pump Playwright events so a delayed rate-limit toast can cancel this action.
+        page.wait_for_timeout(int(remaining * 1000) + 1)
+        assert_access(page)
+    private_write(path, {'next': time.time() + QUERY_INTERVAL})
+
+
 def install_guard(page, store):
     def gate(route):
         host = (urlparse(route.request.url).hostname or '').lower()
@@ -654,7 +680,7 @@ def install_guard(page, store):
 
     def report(source, reason):
         host = (urlparse(source['frame'].url).hostname or '').lower()
-        if (host == 'sellersprite.com' or host.endswith('.sellersprite.com')) and reason in HARD_BLOCKS:
+        if (host == 'sellersprite.com' or host.endswith('.sellersprite.com')) and reason in HARD_BLOCKS | {'sellersprite_rate_limited'}:
             store.failed(reason)
 
     page.route('**/*', gate)
@@ -672,12 +698,13 @@ def install_guard(page, store):
         else if (/账号或密码错误|用户名或密码错误|密码错误|incorrect password|invalid credentials/i.test(text)) reason = 'invalid_credentials';
         else if (/请输入验证码|请完成安全验证|向右滑动完成验证|人机验证|robot check/i.test(text)
           || [...document.querySelectorAll("input[name='captcha'], iframe[src*='captcha']")].some(el => el.getClientRects().length)) reason = 'sellersprite_security_challenge_requires_user';
+        else if (/__RATE_MESSAGE__/i.test(text)) reason = 'sellersprite_rate_limited';
         if (reason && reason !== sent) { sent = reason; window.__chenyuSellerBlock(reason).catch(() => {}); }
       };
       new MutationObserver(() => { if (!pending) { pending = true; setTimeout(check, 50); } })
         .observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
       document.addEventListener('DOMContentLoaded', check);
-    })();""")
+    })();""".replace("__RATE_MESSAGE__", RATE_MESSAGE))
 
 
 def auth_state(page):
@@ -719,6 +746,8 @@ def page_block_reason(page):
         for selector in ("input[name='captcha']:visible", "iframe[src*='captcha']:visible"):
             if page.locator(selector).count():
                 return 'sellersprite_security_challenge_requires_user'
+        if re.search(RATE_MESSAGE, body, re.I):
+            return 'sellersprite_rate_limited'
     except Exception:
         pass
     return None
