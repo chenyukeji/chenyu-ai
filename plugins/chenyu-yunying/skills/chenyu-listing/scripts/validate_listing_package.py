@@ -819,6 +819,14 @@ def has_competitor_bullet(competitors, asin, number):
                if str(item.get('asin', '')).strip().upper() == asin.upper())
 
 
+def bullet_depth(body):
+    # A decimal measurement inside a point is not another sentence.
+    sentence_count = len(DESCRIPTION_SENTENCE.findall(re.sub(r'(?<=\d)\.(?=\d)', '', body)))
+    if len(body) <= BULLET_BODY_TARGET:
+        return sentence_count, f'{BULLET_BODY_TARGET} or fewer characters'
+    return sentence_count, 'one sentence' if sentence_count == 1 else None
+
+
 def valid_short_bullet_review(review, variant_id, competitors, fact_by_id):
     if not (
         isinstance(review, dict)
@@ -1174,10 +1182,12 @@ def validate_search_coverage(data, errors):
             errors.append(f'{label} prior search terms removed without review: {", ".join(sorted(removed))}')
 
 
-def validate(data, *, require_current_search_policy=True, require_bullet_depth_review=False):
+def validate(data, *, require_current_search_policy=True, require_bullet_depth_review=None):
     errors, warnings = [], []
     search_policy = data.get('search_term_policy_version', 1)
     quality = search_policy == 5
+    if require_bullet_depth_review is None:
+        require_bullet_depth_review = quality and require_current_search_policy
     if type(search_policy) is not int or search_policy not in (1, 2, 3, 4, 5):
         errors.append('search_term_policy_version must be 1 through 5')
     if require_current_search_policy and not quality:
@@ -1562,19 +1572,19 @@ def validate(data, *, require_current_search_policy=True, require_bullet_depth_r
                     continue
                 body = re.sub(r'\s+', ' ', match.group(2)).strip()
                 buyer_bullet_texts.append((f'bullet {index}', body))
-                sentence_count = len(DESCRIPTION_SENTENCE.findall(body))
+                sentence_count, issue = bullet_depth(body)
                 if not 1 <= sentence_count <= 4:
                     errors.append(
-                        f'{market}/{variant_id} bullet {index} body must contain 1-4 sentences'
+                        f'{market}/{variant_id} bullet {index} body must contain 2-4 sentences by default (1 only with a recorded exception)'
                     )
-                if not quality and (len(body) <= BULLET_BODY_TARGET or sentence_count == 1):
+                if issue:
                     context = f'{market}/{variant_id} bullet {index}'
-                    issue = '200 or fewer characters' if len(body) <= BULLET_BODY_TARGET else 'one sentence'
                     review = short_reviews.get(f'bullet_{index}')
                     reviewed = valid_short_bullet_review(review, variant_id, competitors, fact_by_id)
                     if require_bullet_depth_review and not reviewed:
                         errors.append(
-                            f'{context} has {issue}; expand with applicable source details. '
+                            f'{context} has {issue}; expand with applicable source details to 2-4 sentences '
+                            f'and more than {BULLET_BODY_TARGET} body characters, excluding the heading. '
                             'If still necessary, provide a per-bullet short_bullet_reviews reason and detail. '
                             'For limited_evidence, include checked_evidence with actual source points or confirmed variant fact IDs.'
                         )

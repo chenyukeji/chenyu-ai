@@ -21,8 +21,9 @@ def module(name, root=LISTING_ROOT):
 
 
 extractor = module('extract_development_brief', YUNYING_ROOT)
-analyzer = module('analyze_listing')
 package_validator = module('validate_listing_package')
+with patch.dict(sys.modules, {'validate_listing_package': package_validator}):
+    analyzer = module('analyze_listing')
 description_renderer = module('render_chinese_description')
 
 
@@ -1012,11 +1013,13 @@ class ListingTests(unittest.TestCase):
         }
         return data
 
-    def test_current_package_accepts_short_accurate_fields_and_checks_every_reference_point(self):
+    def current_listing_package(self, first_bullet=None):
         v = package_validator
         data = self.localized_search_package()
         data.update(search_term_policy_version=5, source_mapping_version=2)
         listing, ref = data['listings'][0], data['competitors'][0]
+        if first_bullet is not None:
+            listing['bullets'][0] = '📦【Dekoration für kleine Flächen】' + first_bullet
         ref['title'] += ' ' + listing['title']
         for a in data['search_term_audits']:
             a['retained_tokens'] = v.words(a['phrase'])
@@ -1043,6 +1046,55 @@ class ListingTests(unittest.TestCase):
         listing['clause_sources']['description'] = [dict(text=desc, sources=[dict(asin=ref['asin'],source_field='description',source_phrase=desc)])]
         listing['description_reference'] = f"{desc} ← {ref['asin']} 详情（{desc}）"
         del listing['search_term_expansion']
+        return data
+
+    def test_current_bullet_depth_excludes_heading_and_requires_more_than_200_characters(self):
+        body = ('Die Dekoration aus Papier lässt sich auf dem Tisch, in einem Regal oder auf der '
+                'Fensterbank aufstellen. Die einzelnen Elemente können nebeneinander stehen oder '
+                'mit der Festdekoration kombiniert werden.')
+        self.assertEqual(len(body), 201)
+        for text, expected in [
+            (body, None),
+            (body.replace('Regal', 'Fach'), '200 or fewer characters'),
+            (body.replace('Regal', 'Fach').replace(' oder ', '   oder  '), '200 or fewer characters'),
+            (body.replace('aufstellen. Die', 'aufstellen, die'), 'one sentence'),
+            (body.replace('aufstellen. Die', 'aufstellen, die').replace('Tisch', '2.5 m langen Tisch'), 'one sentence'),
+            (body + ' Ein Teil steht links. Ein weiteres steht rechts.', None),
+            (body + ' Eins. Zwei. Drei.', '2-4 sentences'),
+        ]:
+            with self.subTest(text=text):
+                data = self.current_listing_package(text)
+                result = package_validator.validate(data, require_bullet_depth_review=True)
+                if expected:
+                    self.assertFalse(result['ready_for_delivery'])
+                    self.assertTrue(any('bullet 1' in e and expected in e for e in result['errors']), result['errors'])
+                else:
+                    self.assertTrue(result['ready_for_delivery'], result['errors'])
+
+    def test_current_short_bullet_requires_its_own_verified_evidence(self):
+        data = self.current_listing_package('Die Dekoration besteht aus Papier.')
+        listing = data['listings'][0]
+        ref = data['competitors'][0]['asin']
+        review = dict(reason='limited_evidence', detail='No weight or finish specified.',
+                      checked_evidence=[f'{ref} 第1点'])
+        for reviews, ready in [
+            ({}, False),
+            ({'bullet_2': review}, False),
+            ({'bullet_1': dict(review, checked_evidence=[f'{ref} 第9点'])}, False),
+            ({'bullet_1': review}, True),
+        ]:
+            with self.subTest(reviews=reviews):
+                listing['short_bullet_reviews'] = reviews
+                result = package_validator.validate(data)
+                self.assertEqual(result['ready_for_delivery'], ready, result['errors'])
+                self.assertEqual(any('per-bullet short_bullet_reviews' in e for e in result['errors']), not ready)
+                analysis = analyzer.analyze(dict(data, keywords=[]))['listing_reviews'][0]
+                self.assertEqual(any('bullet_1_body_chars' in w for w in analysis['warnings']), not ready)
+
+    def test_current_package_accepts_short_accurate_fields_and_checks_every_reference_point(self):
+        v = package_validator
+        data = self.current_listing_package()
+        listing, ref = data['listings'][0], data['competitors'][0]
         result = v.validate(data, require_bullet_depth_review=True)
         self.assertTrue(result['ready_for_delivery'],result['errors'])
         ref['bullets'].append('Unreviewed finish')

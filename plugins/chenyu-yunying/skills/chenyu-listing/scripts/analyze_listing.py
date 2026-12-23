@@ -6,6 +6,8 @@ import re
 import unicodedata
 from pathlib import Path
 
+from validate_listing_package import bullet_depth, valid_short_bullet_review
+
 
 def tokens(text):
     return re.findall(r'[^\W_]+', unicodedata.normalize('NFC', text).casefold(), re.UNICODE)
@@ -33,6 +35,7 @@ def analyze(data):
     competitors = data.get('competitors', [])
     keywords = data.get('keywords', [])
     listings = data.get('listings', [])
+    facts = {f['id']: f for f in data.get('facts', []) if isinstance(f, dict) and f.get('id')}
     frequency, reviews = [], []
     for kw in keywords:
         market = kw['marketplace']
@@ -80,21 +83,24 @@ def analyze(data):
             'item_highlights_chars': len(fs['item_highlights']),
             'search_terms_bytes': len(st.encode('utf-8')),
         }
+        short_reviews = listing.get('short_bullet_reviews', {})
         for index, bullet in enumerate(listing.get('bullets', []), 1):
             match = re.search(r'】\s*(.*)$', str(bullet), re.S)
-            lengths[f'bullet_{index}_body_chars'] = len(
-                re.sub(r'\s+', ' ', match.group(1)).strip() if match else str(bullet).strip()
-            )
+            body = re.sub(r'\s+', ' ', match.group(1) if match else str(bullet)).strip()
+            lengths[f'bullet_{index}_body_chars'] = len(body)
+            _, issue = bullet_depth(body)
+            review = short_reviews.get(f'bullet_{index}') if isinstance(short_reviews, dict) else None
+            if issue and not valid_short_bullet_review(review, listing.get('variant_id'), competitors, facts):
+                warnings.append(
+                    f'bullet_{index}_body_chars: {len(body)} ({issue}); expand with applicable source details '
+                    'or record the reason for keeping the shorter point'
+                )
         if lengths['title_chars'] > 75:
             issues.append(f'title_chars: {lengths["title_chars"]} exceeds 75')
         if lengths['item_highlights_chars'] > 125:
             issues.append(
                 f'item_highlights_chars: {lengths["item_highlights_chars"]} exceeds 125'
             )
-        for index in range(1, 6):
-            value = lengths.get(f'bullet_{index}_body_chars')
-            if data.get('search_term_policy_version') != 5 and value is not None and value <= 200:
-                warnings.append(f'bullet_{index}_body_chars: {value}; expand with applicable source details or record the reason for keeping the shorter point')
         for name, count in lengths.items():
             if name in limits and count > limits[name]:
                 issues.append(f'{name}: {count} exceeds {limits[name]}')
